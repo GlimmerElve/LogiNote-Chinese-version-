@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 import type { ComputeIpcResponse } from '../src/types';
+import { pythonBinaryName, resolvePythonCommand } from '../src/electron/pythonRuntime';
 
 // Exercise BOTH actual modules. Only OS processes, Electron paths, constants and
 // timers are synthetic; never replace the production owned-process stop helper.
@@ -107,6 +108,10 @@ function fixture() {
       if (name === 'electron') return { app: { isPackaged: false, getAppPath: () => 'synthetic-app' } };
       if (name === '../types') return { COMPUTE_TIMEOUT_MS: 15000 };
       if (name === './ownedProcessShutdown') return ownedModule.exports;
+      if (name === './pythonRuntime') return {
+        pythonBinaryName,
+        resolvePythonCommand: () => resolvePythonCommand('win32', () => true),
+      };
       throw Error(`forbidden real dependency in service: ${name}`);
     },
   });

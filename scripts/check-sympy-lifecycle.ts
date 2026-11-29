@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 import type { ComputeIpcResponse } from '../src/types';
+import { pythonBinaryName, resolvePythonCommand } from '../src/electron/pythonRuntime';
 
 // Execute the actual service module with a closed require allowlist. Neither
 // Electron, Python, taskkill nor the production owned-process helper can load.
@@ -60,7 +61,8 @@ class FakeChild extends EventEmitter {
   kill() { this.killCalls++; this.killed = true; this.finish(); return true; }
 }
 
-function fixture(options: { packaged?: boolean; spawnThrows?: number; stopFailures?: number } = {}) {
+function fixture(options: { packaged?: boolean; platform?: NodeJS.Platform; spawnThrows?: number; stopFailures?: number } = {}) {
+  const platform = options.platform ?? 'win32';
   const clock = new Clock(), children: FakeChild[] = [], spawns: Array<{ cmd: string; args: string[]; options: any }> = [];
   const stops: FakeChild[] = [];
   const module = { exports: {} };
@@ -73,6 +75,10 @@ function fixture(options: { packaged?: boolean; spawnThrows?: number; stopFailur
     if (name === 'path') return path;
     if (name === 'electron') return { app: { isPackaged: options.packaged === true, getAppPath: () => 'synthetic-app' } };
     if (name === '../types') return { COMPUTE_TIMEOUT_MS: 15000 };
+    if (name === './pythonRuntime') return {
+      pythonBinaryName: (service: Parameters<typeof pythonBinaryName>[0]) => pythonBinaryName(service, platform),
+      resolvePythonCommand: () => resolvePythonCommand(platform, () => true),
+    };
     if (name === './ownedProcessShutdown') return { async stopOwnedProcess(child?: FakeChild) {
       if (!child || child.exitCode !== null) return;
       stops.push(child);
@@ -136,6 +142,20 @@ async function ready(f: ReturnType<typeof fixture>) {
   assert.equal(f.spawns[0].args.length, 0);
   await f.api.disposeSympyServer();
   pass('packaged command retains the resource executable path and original wire protocol');
+}
+
+for (const packaged of [false, true]) {
+  const f = fixture({ packaged, platform: 'linux' });
+  await ready(f);
+  if (packaged) {
+    assert.equal(f.spawns[0].cmd, path.join('synthetic-resources', 'sympy_server', 'sympy_server'));
+    assert.equal(f.spawns[0].args.length, 0);
+  } else {
+    assert.equal(f.spawns[0].cmd, 'python3');
+    assert.equal(f.spawns[0].args[0], path.join('synthetic-app', 'python', 'sympy_server.py'));
+  }
+  await f.api.disposeSympyServer();
+  pass(`Linux ${packaged ? 'packaged' : 'development'} command and shutdown`);
 }
 
 {

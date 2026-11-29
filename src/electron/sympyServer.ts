@@ -2,7 +2,7 @@
  * SymPy 计算服务主进程管理器（S4 数理场景）。
  *
  * 职责：
- * - spawn Python 子进程（dev 跑 python/sympy_server.py；packaged 跑 extraResources 下的 exe）
+ * - spawn Python 子进程（dev 跑 python/sympy_server.py；packaged 跑 extraResources 下的可执行文件）
  * - NDJSON 协议：一行一个 JSON，通过 stdin/stdout 收发
  * - 请求队列 + id 配对 + 超时（COMPUTE_TIMEOUT_MS）
  * - 首次请求时启动并 ping；故障树确认停止后由下一次请求重新启动
@@ -19,6 +19,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import path from 'path';
 import { app } from 'electron';
 import { stopOwnedProcess } from './ownedProcessShutdown';
+import { pythonBinaryName, resolvePythonCommand } from './pythonRuntime';
 import {
   COMPUTE_TIMEOUT_MS,
   type ComputeCommand,
@@ -65,13 +66,13 @@ function resolveSympyEntry(): { cmd: string; args: string[]; env: NodeJS.Process
 
   if (app.isPackaged) {
     // 打包态：预编译的独立可执行文件（阶段五接入打包流程）
-    const exe = path.join(process.resourcesPath, 'sympy_server', 'sympy_server.exe');
+    const exe = path.join(process.resourcesPath, 'sympy_server', pythonBinaryName('sympy_server'));
     return { cmd: exe, args: [], env };
   }
 
   // 开发态：直接跑源码脚本
   const script = path.join(app.getAppPath(), 'python', 'sympy_server.py');
-  return { cmd: 'python', args: [script], env };
+  return { cmd: resolvePythonCommand(), args: [script], env };
 }
 
 /* ================================================================

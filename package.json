@@ -2,6 +2,7 @@
   "name": "react-example",
   "private": true,
   "version": "1.1.2",
+  "homepage": "https://github.com/GlimmerElve/LogiNote-Chinese-version-",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -387,8 +388,10 @@
     "start:electron": "node scripts/start-electron.mjs",
     "predist": "npm run build:sympy",
     "dist": "npm run build:release && npm run build:electron && node scripts/build-installer.mjs --publish never",
+    "dist:deb": "npm run build:sympy && npm run build:release && npm run build:electron && node scripts/build-installer.mjs --linux deb --publish never",
     "publish": "npm run dist && node scripts/build-installer.mjs --publish always",
     "check:installer-build": "node scripts/check-installer-build.mjs",
+    "check:python-runtime": "node scripts/run-tsx-safe.cjs --no-scene-pack-bootstrap scripts/check-python-runtime.ts",
     "build:scene-pack": "node scripts/build-scene-interaction-pack.mjs",
     "replace:scene-pack": "node scripts/run-tsx-safe.cjs --no-scene-pack-bootstrap scripts/replace-scene-pack-from-build.ts",
     "check:scene-pack-seed-refresh": "node scripts/run-tsx-safe.cjs --no-scene-pack-bootstrap scripts/check-scene-pack-seed-refresh.ts && node scripts/run-tsx-safe.cjs --no-scene-pack-bootstrap scripts/check-scene-pack-seed-protection.ts",

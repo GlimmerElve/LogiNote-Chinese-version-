@@ -1,13 +1,15 @@
-const { existsSync, rmSync } = require('fs');
-const { resolve } = require('path');
+const { existsSync, rmSync, statSync } = require('fs');
+const { join, resolve } = require('path');
 const { spawnSync } = require('child_process');
 
 const root = resolve(__dirname, '..');
-const workDir = 'release\\sympy_build';
-const distDir = 'release\\sympy_dist\\sympy_server';
-const output = resolve(root, distDir, 'sympy_server.exe');
+const workDir = join('release', 'sympy_build');
+const distDir = join('release', 'sympy_dist', 'sympy_server');
+const script = join('python', 'sympy_server.py');
+const binaryName = process.platform === 'win32' ? 'sympy_server.exe' : 'sympy_server';
+const output = resolve(root, distDir, binaryName);
 
-if (!existsSync(resolve(root, 'python', 'sympy_server.py'))) {
+if (!existsSync(resolve(root, script))) {
   console.error('[build-sympy] python/sympy_server.py was not found.');
   process.exit(1);
 }
@@ -31,7 +33,7 @@ const args = [
     'jupyterlab', 'bokeh',
   ].flatMap((name) => ['--exclude-module', name]),
   '--console',
-  'python\\sympy_server.py',
+  script,
 ];
 
 console.log(`[build-sympy] Project root: ${root}`);
@@ -58,8 +60,9 @@ if (result.status !== 0) {
   console.error(`[build-sympy] PyInstaller failed with exit code ${result.status}.`);
   process.exit(result.status || 1);
 }
-if (!existsSync(output)) {
-  console.error('[build-sympy] Build failed: sympy_server.exe was not created.');
+const binary = statSync(output, { throwIfNoEntry: false });
+if (!binary?.isFile() || (process.platform === 'linux' && (binary.mode & 0o777) !== 0o755)) {
+  console.error(`[build-sympy] Build failed: ${binaryName} must be a regular executable (0755 on Linux).`);
   process.exit(1);
 }
 

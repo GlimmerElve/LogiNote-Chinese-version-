@@ -257,6 +257,31 @@ node scripts/check-installed-startup.mjs "D:\安装目录\LogiNote.exe" "D:\Logi
 
 此检查不运行安装器；它创建合成数据目录，验证实际应用的主页面、preload、数据根 IPC、正常退出和再次启动，不读取真实学习库、不调用云端模型。需要开发环境的 Playwright，可用 `LOGINOTE_PLAYWRIGHT_MODULES` 指定已有的 `node_modules` 目录。打包本身不依赖 Playwright。
 
+### 在 Ubuntu x64 上构建和安装 `.deb`
+
+使用 Node.js 和 npm 在 Ubuntu 上安装桌面依赖。构建需要 `build-essential`、`dpkg-dev`、`fakeroot`、`python3` 和 `python3-venv`。不要复用 Windows 的 `node_modules`。在仓库根目录执行：
+
+```bash
+npm ci
+python3 -m venv build/deb-python
+source build/deb-python/bin/activate
+python -m pip install pyinstaller sympy antlr4-python3-runtime==4.11
+npm run dist:deb
+```
+
+产物是 `release/LogiNote-<版本>-x64.deb`。命令不会上传文件。包中自带 Linux SymPy 服务，语音后端和离线模型不属于最小安装包。用 `dpkg-deb --info` 查看包信息。安装时，将下例中的文件名换为实际产物，APT 会解析运行依赖（如 GTK 3、NSS 和 AT-SPI）：
+
+```bash
+sudo apt install ./release/LogiNote-1.1.2-x64.deb
+loginote
+```
+
+在支持 AppArmor 4.0 profile 的 Ubuntu 上，安装脚本会尝试加载 `/etc/apparmor.d/loginote`。该配置只给 `/opt/LogiNote/loginote` 使用 Chromium 用户命名空间沙箱所需的 `userns`，不关闭沙箱，也不修改系统的 AppArmor 开关。不支持该 profile 的系统仍可完成安装。
+
+PDF 解析脚本使用应用启动时 PATH 中的 `python3`，没有 `python3` 时使用 `python`。如果需要 Python 版 PDF 文本抽取或页面预览，请为该解释器安装 `pymupdf` 和 `pdfplumber`。缺少依赖时，文本抽取可回退到应用内解析器，页面预览仍需 Python 依赖。
+
+`.deb` 不支持应用内自动更新。请从 [GitHub Releases](https://github.com/GlimmerElve/LogiNote-Chinese-version-/releases) 获取新版 `.deb`（如果已发布），再用 APT 安装。
+
 ### 开发检查
 
 社区网站与 API 是独立 npm 工程。执行全仓类型检查或开发社区功能前，还需安装它们各自的依赖；这些依赖不是使用桌面安装包的前提：

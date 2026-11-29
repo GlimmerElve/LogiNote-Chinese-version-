@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { gzipSync } from 'node:zlib';
-import { runInstallerBuild, validateInstallerArtifacts, publishInstallerArtifacts, copyInstallerBytes } from './build-installer.mjs';
+import { spawnSync } from 'node:child_process';
+import { runInstallerBuild, validateInstallerArtifacts, validateDebArtifacts, publishInstallerArtifacts, copyInstallerBytes } from './build-installer.mjs';
 import { assertInstallerOutputIntegrity, nearestExistingOutputDirectory, inspectWindowsIntegrity } from './installer-output-integrity.mjs';
 
 const repository = await fs.realpath(new URL('..', import.meta.url));
@@ -21,7 +22,7 @@ const sha512 = data => createHash('sha512').update(data).digest('base64');
 let count = 0;
 const warnings = [];
 const uncheckedFixture = async () => {}; // Synthetic files intentionally live in the repository's test directory.
-const options = { rootDir: root, verifyOutput: uncheckedFixture, warn: message => warnings.push(message) };
+const options = { rootDir: root, platform: 'win32', verifyOutput: uncheckedFixture, warn: message => warnings.push(message) };
 const originalEnvironment = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
 
 async function writeArtifacts(directory, marker = 1) {
@@ -39,7 +40,7 @@ const snapshot = async directory => Promise.all(artifactNames.map(name => fs.rea
 const absent = file => assert.rejects(fs.lstat(file), { code: 'ENOENT' });
 const stagePath = observed => path.dirname(observed.options.env.TEMP);
 
-function fakeBuilder({ code = 0, marker = 2, mutate, onSpawn } = {}) {
+function fakeBuilder({ code = 0, marker = 2, mutate, onSpawn, write = writeArtifacts } = {}) {
   return (executable, command, childOptions) => {
     const observed = { executable, command, options: childOptions };
     const child = new EventEmitter(); child.kill = () => {};
@@ -48,7 +49,7 @@ function fakeBuilder({ code = 0, marker = 2, mutate, onSpawn } = {}) {
       try {
         if (!code) {
           const artifactDir = command.find(arg => arg.startsWith('--config.directories.output=')).split('=').slice(1).join('=');
-          await writeArtifacts(artifactDir, marker);
+          await write(artifactDir, marker);
           await mutate?.(artifactDir);
         }
         child.emit('exit', code, null); child.emit('close', code, null);
@@ -56,6 +57,135 @@ function fakeBuilder({ code = 0, marker = 2, mutate, onSpawn } = {}) {
     });
     return child;
   };
+}
+
+async function checkDeb() {
+  const meta = { productName: 'LogiNote', version, packageName: 'loginote' };
+  const name = `LogiNote-${version}-x64.deb`;
+  const directory = path.join(fixture, 'deb-output');
+  const dpkg = spawnSync('dpkg-deb', ['--version']).status === 0;
+  const tree = path.join(fixture, 'deb-tree');
+  await fs.mkdir(path.join(tree, 'DEBIAN'), { recursive: true });
+  const wrongVersion = '0.1.0';
+  const bytes = Buffer.alloc(1024 * 1024 + 512);
+  const write = (marker, actualVersion = version) => async destination => {
+    const file = path.join(destination, name);
+    if (dpkg) {
+      await fs.writeFile(path.join(tree, 'DEBIAN/control'), `Package: loginote\nVersion: ${actualVersion}\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Synthetic package for installer tests\n`);
+      await fs.writeFile(path.join(tree, 'fixture'), bytes.fill(marker));
+      const result = spawnSync('dpkg-deb', ['-Znone', '--build', tree, file], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    } else {
+      bytes.fill(marker).write('!<arch>\n');
+      await fs.writeFile(file, bytes);
+    }
+  };
+  await fs.mkdir(directory);
+  await write(1)(directory);
+  assert.deepEqual(await validateDebArtifacts(directory, meta), [name]);
+  for (const names of [[name, name], [`../${name}`], [`${name.slice(0, -7)}..\\${name}`]]) {
+    await assert.rejects(validateDebArtifacts(directory, meta, { names }), /Unsafe.*artifact name/);
+  }
+  if (!dpkg) {
+    await assert.rejects(validateDebArtifacts(directory, meta, {
+      run: () => ({ status: 0, stdout: `loginote\n${wrongVersion}\namd64\n` }),
+    }), /metadata mismatch/);
+  }
+  if (process.platform === 'win32') {
+    console.log('PASS Debian artifact checks; POSIX resource and mode checks require a POSIX host.');
+    return;
+  }
+
+  const args = ['--linux', 'deb', '--output-dir', directory];
+  const linuxOptions = { ...options, args };
+  const optional = ['models', 'release/stt_dist/stt_server'];
+  const sympy = 'release/sympy_dist/sympy_server';
+  const profile = await fs.readFile(path.join(repository, 'scripts/apparmor/loginote'));
+  await fs.mkdir(path.join(root, 'scripts/apparmor'), { recursive: true });
+  await fs.writeFile(path.join(root, 'scripts/apparmor/loginote'), profile, { mode: 0o600 });
+  await fs.writeFile(path.join(root, 'electron-builder.yml'), JSON.stringify({
+    ...meta, deb: { packageName: meta.packageName },
+    directories: { output: 'release' },
+    extraResources: [...optional, sympy].map(from => ({ from: `${from}/`, to: `${path.basename(from)}/` })),
+  }));
+  await assert.rejects(runInstallerBuild({ ...linuxOptions, spawnProcess: () => assert.fail('Missing SymPy must block the builder') }), /SymPy ELF/);
+  await fs.mkdir(path.join(root, sympy), { recursive: true });
+  const binary = path.join(root, sympy, 'sympy_server');
+  await fs.writeFile(binary, Buffer.from([0x7f, 0x45, 0x4c, 0x46]), { mode: 0o644 });
+  await assert.rejects(runInstallerBuild({ ...linuxOptions, spawnProcess: () => assert.fail('Nonexecutable SymPy must block the builder') }), /SymPy ELF/);
+  await fs.chmod(binary, 0o755);
+
+  await fs.mkdir(path.join(root, optional[0], 'nested'), { recursive: true });
+  let observed;
+  const begin = (marker, mutate) => fakeBuilder({ write: write(marker), mutate, onSpawn: value => { observed = value; } });
+  const filtered = expected => async () => {
+    const { command } = observed;
+    const file = command[command.indexOf('--config') + 1];
+    assert.equal(path.dirname(file), stagePath(observed));
+    const config = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.deepEqual(config.extraResources.map(resource => resource.from), expected);
+    const stagedProfile = path.join(stagePath(observed), 'loginote.apparmor');
+    assert.deepEqual(config.deb.fpm, [`${stagedProfile}=/etc/apparmor.d/loginote`]);
+    assert.equal((await fs.stat(stagedProfile)).mode & 0o7777, 0o644);
+    assert.deepEqual(await fs.readFile(stagedProfile), profile);
+  };
+  const original = await digestDeb(directory);
+  const first = await runInstallerBuild({ ...linuxOptions, spawnProcess: begin(2, filtered([`${sympy}/`])) });
+  assert.deepEqual(first.names, [name]);
+  assert.equal(await fs.readFile(first.backups[0]).then(sha512), original);
+  assert.notEqual(await digestDeb(directory), original);
+  await absent(stagePath(observed));
+
+  await fs.writeFile(path.join(root, optional[0], 'model'), 'fixture');
+  await fs.mkdir(path.join(root, optional[1], 'nested'), { recursive: true });
+  await fs.writeFile(path.join(root, optional[1], 'nested', 'Windows.EXE'), 'fixture');
+  await runInstallerBuild({ ...linuxOptions, platform: 'linux', args: ['--output-dir', directory],
+    spawnProcess: begin(3, filtered([`${optional[0]}/`, `${sympy}/`])) });
+  assert.deepEqual(observed.command.slice(3, 8), ['--publish', 'never', '--linux', 'deb', '--x64']);
+
+  const beforeFailure = await digestDeb(directory);
+  const failures = [
+    [stage => fs.writeFile(path.join(stage, name), '!<arch>\n'), /Incomplete Debian package/],
+    [stage => fs.writeFile(path.join(stage, name), bytes.fill(42)), /Invalid Debian archive header/],
+    [async stage => { await fs.unlink(path.join(stage, name)); await fs.symlink(path.join(directory, name), path.join(stage, name)); }, /Incomplete Debian package/],
+    [stage => fs.rename(path.join(stage, name), path.join(stage, `stale-${name}`)), /unexpected.*artifact name/],
+  ];
+  if (dpkg) failures.push([write(4, wrongVersion), /metadata mismatch/]);
+  for (const [mutate, match] of failures) {
+    await assert.rejects(runInstallerBuild({ ...linuxOptions, spawnProcess: begin(4, mutate) }), match);
+    assert.equal(await digestDeb(directory), beforeFailure);
+  }
+  await assert.rejects(runInstallerBuild({ ...linuxOptions, spawnProcess: begin(5), verifyOutput: async targets => {
+    if (targets.length > 1) throw new Error('Debian publication rejected');
+  } }), /Debian publication rejected/);
+  assert.equal(await digestDeb(directory), beforeFailure);
+  const staged = path.join(fixture, 'deb-rename-source');
+  await fs.mkdir(staged);
+  await write(6)(staged);
+  await assert.rejects(publishInstallerArtifacts(staged, directory, [name], { ...fs, rename(from, to) {
+    if (from.endsWith('.next')) throw new Error('Debian rename failed after saving previous');
+    return fs.rename(from, to);
+  } }, uncheckedFixture), /Debian rename failed/);
+  assert.equal(await digestDeb(directory), beforeFailure);
+  assert.ok(!(await fs.readdir(directory)).some(entry => entry.endsWith('.next')));
+
+  let finish, assertLocked;
+  const started = new Promise(resolve => { assertLocked = resolve; });
+  const running = runInstallerBuild({ ...linuxOptions, spawnProcess() {
+    const child = new EventEmitter(); child.kill = () => {};
+    finish = () => child.emit('close', 7, null);
+    assertLocked(); return child;
+  } });
+  await Promise.race([started, running]);
+  try {
+    await assert.rejects(runInstallerBuild({ ...linuxOptions, spawnProcess: () => assert.fail('A locked Debian build must not launch') }), /owns.*lock/);
+  } finally { finish(); }
+  assert.equal((await running).code, 7);
+  assert.equal(await digestDeb(directory), beforeFailure);
+  assert.equal((await runInstallerBuild({ ...linuxOptions, spawnProcess: begin(7) })).code, 0);
+  console.log(`PASS Debian installer build: filtered resources, ${dpkg ? 'real synthetic dpkg metadata and contents' : 'simulated metadata'}, unsafe artifacts, output locking, replacement and rollback.`);
+
+  function digestDeb(location) { return fs.readFile(path.join(location, name)).then(sha512); }
 }
 
 try {
@@ -235,7 +365,9 @@ try {
   const manifest = JSON.parse(await fs.readFile(path.join(repository, 'package.json'), 'utf8'));
   assert.ok(manifest.scripts.dist.endsWith('node scripts/build-installer.mjs --publish never'));
   assert.equal(manifest.scripts['check:installer-build'], 'node scripts/check-installer-build.mjs');
-  console.log(`PASS installer build: ${count} checks; native workspace isolation, metadata/header/SHA512/blockmap verification, output locking, failure retry, byte-only publication, Low-integrity rejection, pre-publication rollback, metadata-last publication, unchanged parent environment.`);
+  console.log(`PASS Windows NSIS installer build: ${count} checks; native workspace isolation, metadata/header/SHA512/blockmap verification, output locking, failure retry, byte-only publication, Low-integrity rejection, pre-publication rollback, metadata-last publication, unchanged parent environment.`);
+  await checkDeb();
+  await import('./check-deb-postinst.mjs');
 } finally {
   const realFixture = await fs.realpath(fixture);
   assert.equal(path.dirname(realFixture), build);

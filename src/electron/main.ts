@@ -42,7 +42,8 @@ import { downloadPublicResourceAttachment } from './resourceBrowser';
 import { applyAgentTaskStatePatch, normalizeAgentTaskState, type AgentTaskStatePatch } from '../services/agent/taskStateCodec';
 import { normalizeWindowTheme, resolvePreferredWindowTheme, windowThemeBackground, type WindowTheme } from '../services/ui/windowAppearance';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openSync, closeSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { openSync, closeSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { pythonBinaryName, resolvePythonCommand } from './pythonRuntime';
 import { serializeMetadata, deserializeVault, markdownFileMap } from '../services/vaultFsService';
 import {
   splitUserStateFields,
@@ -983,7 +984,11 @@ function getFreePort(): Promise<number> {
 /** 启动本地 STT 后端（动态端口；打包态 spawn 独立 exe，开发态 spawn python 脚本） */
 async function spawnSttServer(): Promise<void> {
   if (applicationExiting) return;
-  const isPackaged = app.isPackaged;
+  const sttExe = app.isPackaged ? path.join(process.resourcesPath, 'stt_server', pythonBinaryName('stt_server')) : undefined;
+  if (sttExe && !existsSync(sttExe)) {
+    console.info(`[stt] Packaged backend not found; skipping STT startup: ${sttExe}`);
+    return;
+  }
   const modelsDir = resolveModelsDir();
   const logPath = path.join(getDataRoot(), 'stt_server.log');
 
@@ -1009,12 +1014,11 @@ async function spawnSttServer(): Promise<void> {
     const env = { ...process.env, LOGINOTE_MODELS_DIR: modelsDir };
     const stdio: ('ignore' | number)[] = logFd !== null ? ['ignore', logFd, logFd] : ['ignore', 'ignore', 'ignore'];
     let child: ChildProcess;
-    if (isPackaged) {
-      const sttExe = path.join(process.resourcesPath, 'stt_server', 'stt_server.exe');
+    if (sttExe) {
       child = spawn(sttExe, ['--port', String(sttPort)], { env, stdio, windowsHide: true });
     } else {
       const sttScript = path.join(app.getAppPath(), 'python', 'stt_server.py');
-      child = spawn('python', [sttScript, '--port', String(sttPort)], { env, stdio, windowsHide: true });
+      child = spawn(resolvePythonCommand(), [sttScript, '--port', String(sttPort)], { env, stdio, windowsHide: true });
     }
     sttProcess = child;
 
@@ -1069,6 +1073,8 @@ function registerCommunityHost():void{
   ipcMain.handle('community:activate',(event,input)=>trusted(event).activateTemplate(input));
   communityHost.start();
 }
+
+const manualLinuxUpdates = process.platform === 'linux' && !process.env.APPIMAGE;
 
 function registerIpcHandlers(): void {
   const resourceDownloadBatches = new ResourceDownloadBatchStore({ notes: loadMergedNotes, scope: getDataRoot,
@@ -2990,6 +2996,13 @@ function registerIpcHandlers(): void {
 
   // ===== 软件更新（electron-updater，GitHub Releases） =====
   ipcMain.handle('updater:get-version', () => app.getVersion());
+  if (manualLinuxUpdates) {
+    const manualUpdate = () => ({ ok: false, message: '此 Linux 安装包不支持应用内更新。请前往 GitHub Releases 下载并安装新版 .deb。' });
+    for (const channel of ['updater:check', 'updater:download', 'updater:quit-and-install']) {
+      ipcMain.handle(channel, manualUpdate);
+    }
+    return;
+  }
 
   ipcMain.handle('updater:check', async (): Promise<{ ok: boolean; message: string }> => {
     try {
@@ -3326,7 +3339,7 @@ app.whenReady().then(async () => {
   registerDataCenterHandlers(ipcMain, () => mainWindow);
   try{registerCommunityHost();}catch{console.warn('community_unavailable: inspect the dedicated community URL configuration');}
   registerWindowControls();
-  registerUpdaterEvents();
+  if (!manualLinuxUpdates) registerUpdaterEvents();
   recoverProcessingDocs();
   createWindow();
   // 启动时只补齐缺失或源已变的教材索引；相同 sourceHash 不分块、不向量化，
