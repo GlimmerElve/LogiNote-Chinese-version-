@@ -127,19 +127,26 @@ try {
       assert.equal(storage.custom, true);
       assert.ok(page.url().includes('app.asar') && page.url().includes('dist/index.html'), 'Must load the actual installed app.asar renderer');
       if (hasStt) {
-        await page.waitForFunction(async () => {
-          const port = await window.electronAPI.stt.getPort();
-          if (!port) return false;
-          return new Promise(resolve => {
-            const socket = new WebSocket(`ws://127.0.0.1:${port}`);
-            const finish = ok => { clearTimeout(timer); socket.close(); resolve(ok); };
-            const timer = setTimeout(() => finish(false), 1000);
-            socket.onopen = () => socket.send('{"type":"stop"}');
-            socket.onmessage = event => finish(JSON.parse(event.data).type === 'final');
-            socket.onerror = () => finish(false);
-          });
-        }, undefined, { polling: 250, timeout: 45_000 });
-        run.sttResponded = true;
+        const deadline = performance.now() + 45_000;
+        const failure = 'Installed STT did not reply with final to a stop request within 45 seconds';
+        run.sttResponded = false;
+        while (performance.now() < deadline) {
+          run.sttResponded = await bounded(page.evaluate(async () => {
+            const port = await window.electronAPI.stt.getPort();
+            if (!port) return false;
+            return new Promise(resolve => {
+              const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+              const finish = ok => { clearTimeout(timer); socket.close(); resolve(ok); };
+              const timer = setTimeout(() => finish(false), 1000);
+              socket.onopen = () => socket.send('{"type":"stop"}');
+              socket.onmessage = event => finish(JSON.parse(event.data).type === 'final');
+              socket.onerror = () => finish(false);
+            });
+          }), failure, deadline - performance.now());
+          if (run.sttResponded) break;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        assert.equal(run.sttResponded, true, failure);
         if (isLinux) {
           run.stt = await ownedBackendProcesses(child.pid, sttBinary);
           assert.ok(run.stt.length >= 2, 'Must observe both STT PyInstaller processes before shutdown');
