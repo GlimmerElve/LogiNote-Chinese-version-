@@ -54,9 +54,10 @@ linux:
   category: "Education;Office;"
   maintainer: "LogiNote Contributors"
   desktop:
-    Name: "LogiNote"
-    Comment: "Local-first Agentic Learning Workspace"
-    StartupWMClass: "LogiNote"
+    entry:
+      Name: "LogiNote"
+      Comment: "Local-first Agentic Learning Workspace"
+      StartupWMClass: "LogiNote"
 deb:
   packageName: "loginote"
   artifactName: "${productName}-${version}-x64.${ext}"

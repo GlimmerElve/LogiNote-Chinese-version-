@@ -224,7 +224,11 @@ deb:
 | `npm run check:installer-build` | 通过。Windows NSIS 覆盖 29 项合成检查。Debian 事务用真实 `dpkg-deb` 合成包通过元数据、内容与回滚检查。新增负例先在旧逻辑下失败，修正后通过。 |
 | `npm run check:electron-build`、`npm run check:startup-maintenance`、`npm run check:application-shutdown`、`npm run check:python-runtime` | 全部通过。 |
 | `npm run build:stt`、`npm run dist:deb`、`dpkg-deb --info`、`dpkg-deb --contents`、`dpkg-deb -x` | 生成 x86-64 ELF 和 `LogiNote-1.1.2-x64.deb`，包名 `loginote`，架构 `amd64`。包内 STT 与构建产物逐字节相同。对解包后的 STT 执行 `--check-runtime` 和 WebSocket `stop`，得到 `final`，发出 SIGTERM 后两个进程均退出。 |
-| `xvfb-run -a node scripts/check-installed-startup.mjs` | 已安装的阶段一版本通过两次隔离启动，覆盖缺少 STT 时的降级。阶段二包只做了无提权解包，运行在 Chromium 沙箱初始化时退出。未更改权限或系统策略，不能记作阶段二安装版启动通过。 |
+| `xvfb-run -a node scripts/check-installed-startup.mjs /usr/bin/loginote build/startup-evidence --require-stt` | 安装 GitHub Actions run `46340510645` 归档的阶段二 `.deb` 后，旧脚本在 STT 进程数量断言处失败。修正探针后，原包连续四组通过两次启动和退出，其中一组使用 CI 同版 Node 22。未改动沙箱或系统策略。 |
 | `actionlint .github/workflows/desktop-packaging.yml` | 通过本地语法和步骤校验。 |
 
-未验证 Windows 真机、GitHub Actions 远端触发、阶段二安装版完整启动、真实麦克风转写及嵌入推理。阶段二本机没有安装新的 `.deb`，也没有下载模型。
+Run `46340510645` 的 Ubuntu 日志显示，第二次启动时 STT 尚未监听，探针却已记录成功。Playwright `waitForFunction` 把异步谓词返回的 Promise 当作真值。现在探针逐次等待 WebSocket 返回 `final`，再记录 STT 进程并验证它们在退出后消失。
+
+同一运行的 Windows 安装器返回 `0xC0000005`。electron-builder 25.1.8 的每用户安装路径代码与 [上游崩溃记录 #8536](https://github.com/electron-userland/electron-builder/issues/8536) 吻合。26.12.0 纳入了 [路径缓冲区修复 #9769](https://github.com/electron-userland/electron-builder/pull/9769)，无需修改 NSIS 安装选项或静默参数。此运行没有崩溃转储，仍需在 fork 的 `windows-latest` 和 Windows 真机上确认安装与启动。
+
+未验证修正后的 fork 双平台 CI、真实麦克风转写及嵌入推理。测试未下载模型。
