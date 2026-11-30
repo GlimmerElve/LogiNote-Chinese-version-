@@ -95,7 +95,18 @@ export async function validateDebArtifacts(directory, { productName, version, pa
   return names;
 }
 
-const optionalLinuxResources = new Set(['models', 'stt_server']);
+async function isLinuxSttExecutable(file) {
+  const info = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!info?.isFile() || !(info.mode & 0o111)) return false;
+  const header = Buffer.alloc(64);
+  const handle = await fs.open(file, 'r');
+  try {
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === header.length && header.subarray(0, 7).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])) &&
+      [2, 3].includes(header.readUInt16LE(16)) && header.readUInt16LE(18) === 62;
+  } finally { await handle.close(); }
+}
+
 async function isLinuxResource(directory) {
   if (!await exists(directory) || !(await fs.lstat(directory)).isDirectory()) return false;
   let files = 0;
@@ -116,10 +127,12 @@ async function writeLinuxConfig(root, stage, config) {
   const extraResources = [];
   for (const resource of config.extraResources) {
     const destination = resource.to?.replace(/\/$/u, '');
-    if (destination === 'sympy_server') extraResources.push({ ...resource, filter: ['sympy_server'] });
-    else if (!optionalLinuxResources.has(destination) || await isLinuxResource(path.join(root, resource.from))) {
-      extraResources.push(resource);
+    if (destination === 'models' || destination === 'stt_server') {
+      const directory = path.join(root, resource.from);
+      if (!await isLinuxResource(directory)) continue;
+      if (destination === 'stt_server' && !await isLinuxSttExecutable(path.join(directory, 'stt_server'))) continue;
     }
+    extraResources.push(destination === 'sympy_server' ? { ...resource, filter: ['sympy_server'] } : resource);
   }
   const sympy = path.join(root, 'release/sympy_dist/sympy_server/sympy_server');
   const info = await fs.lstat(sympy).catch(error => { if (error.code !== 'ENOENT') throw error; });

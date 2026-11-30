@@ -377,6 +377,7 @@
     "check:plan-core-research": "node scripts/run-tsx-safe.cjs scripts/check-plan-core-research.ts",
     "check:ui-refactor-ready": "node scripts/check-ui-refactor-readiness.mjs",
     "build:sympy": "node scripts/build-sympy.cjs",
+    "build:stt": "node scripts/build-stt.cjs",
     "build:electron": "node scripts/build-electron.mjs",
     "check:electron-build": "node scripts/check-electron-build.mjs",
     "check:single-instance": "node scripts/run-tsx-safe.cjs --no-scene-pack-bootstrap scripts/check-single-instance.ts",

@@ -137,10 +137,30 @@ async function checkDeb() {
   await absent(stagePath(observed));
 
   await fs.writeFile(path.join(root, optional[0], 'model'), 'fixture');
-  await fs.mkdir(path.join(root, optional[1], 'nested'), { recursive: true });
-  await fs.writeFile(path.join(root, optional[1], 'nested', 'Windows.EXE'), 'fixture');
+  const sttDir = path.join(root, optional[1]);
+  const stt = path.join(sttDir, 'stt_server');
+  const elf = Buffer.alloc(64);
+  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  elf.writeUInt16LE(3, 16); // Position-independent executable.
+  elf.writeUInt16LE(62, 18);
+  const wrongArch = Buffer.from(elf);
+  wrongArch.writeUInt16LE(183, 18); // AArch64.
+  await fs.mkdir(path.join(sttDir, 'nested'), { recursive: true });
+  const withoutStt = [`${optional[0]}/`, `${sympy}/`];
+  for (const [contents, mode] of [
+    ['MZ', 0o755], [elf.subarray(0, 4), 0o755], [wrongArch, 0o755], [elf, 0o644],
+  ]) {
+    await fs.writeFile(stt, contents);
+    await fs.chmod(stt, mode);
+    await runInstallerBuild({ ...linuxOptions, spawnProcess: begin(3, filtered(withoutStt)) });
+  }
+  await fs.chmod(stt, 0o755);
+  const windows = path.join(sttDir, 'nested', 'Windows.EXE');
+  await fs.writeFile(windows, 'fixture');
+  await runInstallerBuild({ ...linuxOptions, spawnProcess: begin(3, filtered(withoutStt)) });
+  await fs.unlink(windows);
   await runInstallerBuild({ ...linuxOptions, platform: 'linux', args: ['--output-dir', directory],
-    spawnProcess: begin(3, filtered([`${optional[0]}/`, `${sympy}/`])) });
+    spawnProcess: begin(3, filtered([`${optional[0]}/`, `${optional[1]}/`, `${sympy}/`])) });
   assert.deepEqual(observed.command.slice(3, 8), ['--publish', 'never', '--linux', 'deb', '--x64']);
 
   const beforeFailure = await digestDeb(directory);
