@@ -1,6 +1,6 @@
 # Ubuntu `.deb` 安装包构建与运行时适配设计
 
-2026-11-30。状态：阶段一已实施（Ubuntu x64 `.deb` 打包与运行时适配代码已完成，阶段二按需推进）。面向 LogiNote 桌面端（Electron 35 + React 19 + TypeScript 5.8）在 Ubuntu / Debian 系 Linux 环境下的 `.deb` 打包、产物校验与运行时跨平台适配。
+2026-11-30。阶段一与阶段二的代码已实施。阶段二已验证本机 Ubuntu x64 的 `.deb` 和包内 STT，完整安装启动仍待 CI 验收。[第 6 节](#6-阶段二实施与验证)区分了本机与远端的验证范围。
 
 核心目标是：在不破坏现有 Windows NSIS 打包流程、事务发布机制与安全边界的前提下，为仓库新增可复现的 Ubuntu `.deb`（`x64`）打包链路，并修复 Linux 运行时中与 Windows 硬编码路径或 `.exe` 后缀耦合的子进程调用。
 
@@ -12,7 +12,7 @@
 
 ---
 
-## 1 当前代码现状与阻塞点
+## 1 实施前的代码现状与阻塞点
 
 ### 1.1 打包配置与资源声明
 
@@ -61,9 +61,9 @@
   - 支持在 Ubuntu x64 上构建可安装、可启动的 `.deb` 包，包含前端、Electron 主进程、H5P 播放器、场景包、PDF Python 脚本与 Linux 版 `sympy_server`。
   - 保留 Windows NSIS 打包与 `check:installer-build` 全量兼容。
   - 修复 Linux 运行时 `.exe` 后缀、`python3` 解释器解析与 `.deb` 自动更新降级。
-- **阶段二（可选增强 · 按需推进）**：
-  - 补充 Linux 版 `stt_server` 打包脚本及离线模型准备说明（明确来源与许可，不将模型大文件提交入库）。
-  - 评估 GitHub Actions `ubuntu-latest` 自动化构建流水线（仅构建与归档，不自动触发 `publish`）。
+- **阶段二（可选 STT 与跨平台校验）**：
+  - 在目标系统上构建 `stt_server`。模型单独准备，见 README 的[离线模型准备说明](../README.md#准备离线语音和嵌入模型)。
+  - GitHub Actions 在 `ubuntu-latest` 和 `windows-latest` 分别构建、安装和验证原生安装包。不触发 `publish`。
 
 ### 2.2 `electron-builder` 配置设计
 
@@ -103,7 +103,7 @@ deb:
 关于 `extraResources` 中可选目录（`models/`、`release/stt_dist/stt_server/`）的处理方案：
 - 保留 [electron-builder.yml](../electron-builder.yml) 中既有顶层 `extraResources` 不变，确保 Windows 打包行为零回归。
 - 在 [scripts/build-installer.mjs](../scripts/build-installer.mjs) 执行 `linux-deb` 构建时，在当前隔离暂存目录（`stage`）内生成一份过滤后的临时配置（通过 `--config <stage>/electron-builder.linux.json` 传入 `electron-builder`）：
-  - 对 `models/` 与 `release/stt_dist/stt_server/` 检查目录是否存在、是否非空且不包含 Windows `.exe` 文件；不满足条件时从本次 Linux 打包的 `extraResources` 中移除，避免缺失目录报错或误打入 Windows 二进制。
+  - `models/` 与 `release/stt_dist/stt_server/` 必须是非空目录，且不含符号链接或 `.exe`。STT 目录还必须包含名为 `stt_server` 的可执行普通文件，文件头必须是 x86-64 ELF。任一条件不满足时，过滤对应资源，不阻止最小安装包构建。
   - `release/sympy_dist/sympy_server/` 作为阶段一核心能力，在 `dist:deb` 前通过跨平台化的 `build:sympy` 构建，并校验二进制存在且具备可执行权限（`0755`）。
 
 ### 2.3 安装包事务与产物校验扩展
@@ -209,4 +209,22 @@ deb:
 ### 5.3 跨平台真机验证补齐方式
 
 - **PR 协作阶段（短期）**：在 PR 描述中如实拆分「已验证」与「未验证」边界。例如在 Ubuntu 上提交时，明确注明：已验证全仓类型检查、Win/Linux 双平台合成事务回归、Ubuntu 真机 `.deb` 构建与安装启动；**未在本机验证** Windows 实体机 NSIS 打包与安装（需 Windows 环境或维护者复测）。
-- **自动化矩阵 CI（阶段二规划）**：在 `.github/workflows/` 引入 PR / 手动触发的 OS Matrix（`ubuntu-latest` + `windows-latest`），分别在各自真实操作系统上执行构建与 `check-installed-startup.mjs`（Linux 下配合 `xvfb-run`），仅保留构建校验与临时 artifact 归档，不自动触发 `publish`。
+- **自动化矩阵 CI（阶段二）**：[`desktop-packaging.yml`](../.github/workflows/desktop-packaging.yml) 只在 PR 或手动触发时运行。Ubuntu 用 APT 安装 `.deb`，以普通用户在 `xvfb-run` 下检查启动。Windows 静默安装 NSIS 包后检查启动。安装包和隔离启动日志只归档 7 天。两个任务都沿用本地不发布的构建命令，不需要发布权限。
+
+## 6 阶段二实施与验证
+
+- `npm run build:stt` 通过 PyInstaller 生成单个可执行文件。`--check-runtime` 会从冻结程序加载语音依赖，包括 PyAudio，但不加载模型或打开麦克风。Windows 保留 `.exe` 文件名。Electron 已有跨平台的运行时路径，本阶段不改其启动逻辑。
+- CI 不下载模型。`check-installed-startup.mjs --require-stt` 要求安装包包含 STT，并通过实际 renderer 的 IPC 取得端口。探针向本地 WebSocket 发送 `stop` 并等待 `final`，不触发识别。Ubuntu 同时检查 STT 和 SymPy 的 PyInstaller 进程在应用退出后都已结束。
+
+### 本机验证记录
+
+| 检查 | Ubuntu 26.04.1 x64 结果 |
+| --- | --- |
+| `npm run lint` | 通过。先安装 Android 和社区 API 依赖，并在本机将社区 Web 的相关依赖对齐到根锁文件版本。不提交依赖对齐或锁文件修改。 |
+| `npm run check:installer-build` | 通过。Windows NSIS 覆盖 29 项合成检查。Debian 事务用真实 `dpkg-deb` 合成包通过元数据、内容与回滚检查。新增负例先在旧逻辑下失败，修正后通过。 |
+| `npm run check:electron-build`、`npm run check:startup-maintenance`、`npm run check:application-shutdown`、`npm run check:python-runtime` | 全部通过。 |
+| `npm run build:stt`、`npm run dist:deb`、`dpkg-deb --info`、`dpkg-deb --contents`、`dpkg-deb -x` | 生成 x86-64 ELF 和 `LogiNote-1.1.2-x64.deb`，包名 `loginote`，架构 `amd64`。包内 STT 与构建产物逐字节相同。对解包后的 STT 执行 `--check-runtime` 和 WebSocket `stop`，得到 `final`，发出 SIGTERM 后两个进程均退出。 |
+| `xvfb-run -a node scripts/check-installed-startup.mjs` | 已安装的阶段一版本通过两次隔离启动，覆盖缺少 STT 时的降级。阶段二包只做了无提权解包，运行在 Chromium 沙箱初始化时退出。未更改权限或系统策略，不能记作阶段二安装版启动通过。 |
+| `actionlint .github/workflows/desktop-packaging.yml` | 通过本地语法和步骤校验。 |
+
+未验证 Windows 真机、GitHub Actions 远端触发、阶段二安装版完整启动、真实麦克风转写及嵌入推理。阶段二本机没有安装新的 `.deb`，也没有下载模型。

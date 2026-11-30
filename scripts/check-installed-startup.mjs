@@ -8,13 +8,17 @@ import { assertInstallerOutputIntegrity } from './installer-output-integrity.mjs
 
 // Explicitly opt in to testing an already installed executable. Never run an
 // installer, alter an existing profile, read the user's anchor, or call a model.
-const [executableInput, parentInput] = process.argv.slice(2);
-assert.ok(executableInput && parentInput, 'Usage: node scripts/check-installed-startup.mjs <installed-executable> <evidence-parent>');
+const [executableInput, parentInput, ...options] = process.argv.slice(2);
+assert.ok(executableInput && parentInput && options.every(option => option === '--require-stt'),
+  'Usage: node scripts/check-installed-startup.mjs <installed-executable> <evidence-parent> [--require-stt]');
 const executable = await fs.realpath(executableInput);
 const isLinux = process.platform === 'linux';
 assert.equal(path.basename(executable).toLowerCase(), isLinux ? 'loginote' : 'loginote.exe');
-const hasStt = isLinux && await fs.stat(path.join(path.dirname(executable), 'resources/stt_server/stt_server'))
+const resources = path.join(path.dirname(executable), 'resources');
+const sttBinary = path.join(resources, 'stt_server', isLinux ? 'stt_server' : 'stt_server.exe');
+const hasStt = await fs.stat(sttBinary)
   .then(info => info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; });
+if (options.includes('--require-stt')) assert.ok(hasStt, `Missing installed STT at ${sttBinary}`);
 await assertInstallerOutputIntegrity([executable]);
 const parent = await fs.realpath(parentInput);
 const root = await fs.mkdtemp(path.join(parent, 'installed-startup-'));
@@ -66,7 +70,7 @@ async function procIdentity(pid) {
   return stat?.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
 }
 
-async function sympyProcesses(parent) {
+async function ownedBackendProcesses(parent, executablePath) {
   const children = await fs.readFile(`/proc/${parent}/task/${parent}/children`, 'utf8').catch(error => {
     if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
     return '';
@@ -76,10 +80,8 @@ async function sympyProcesses(parent) {
     const pid = Number(entry);
     const start = await procIdentity(pid);
     const binary = await fs.readlink(`/proc/${pid}/exe`).catch(() => '');
-    if (start && binary === path.join(path.dirname(executable), 'resources/sympy_server/sympy_server')) {
-      processes.push({ pid, start, binary });
-    }
-    processes.push(...await sympyProcesses(pid));
+    if (start && binary === executablePath) processes.push({ pid, start, binary });
+    processes.push(...await ownedBackendProcesses(pid, executablePath));
   }
   return processes;
 }
@@ -124,6 +126,25 @@ try {
       assert.equal(path.resolve(storage.root), dataRoot, 'Installed app must use only the synthetic data root');
       assert.equal(storage.custom, true);
       assert.ok(page.url().includes('app.asar') && page.url().includes('dist/index.html'), 'Must load the actual installed app.asar renderer');
+      if (hasStt) {
+        await page.waitForFunction(async () => {
+          const port = await window.electronAPI.stt.getPort();
+          if (!port) return false;
+          return new Promise(resolve => {
+            const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+            const finish = ok => { clearTimeout(timer); socket.close(); resolve(ok); };
+            const timer = setTimeout(() => finish(false), 1000);
+            socket.onopen = () => socket.send('{"type":"stop"}');
+            socket.onmessage = event => finish(JSON.parse(event.data).type === 'final');
+            socket.onerror = () => finish(false);
+          });
+        }, undefined, { polling: 250, timeout: 45_000 });
+        run.sttResponded = true;
+        if (isLinux) {
+          run.stt = await ownedBackendProcesses(child.pid, sttBinary);
+          assert.ok(run.stt.length >= 2, 'Must observe both STT PyInstaller processes before shutdown');
+        }
+      }
       if (isLinux) {
         const updater = await page.evaluate(async () => {
           const { check, download, quitAndInstall } = window.electronAPI.updater;
@@ -153,7 +174,7 @@ try {
         assert.equal(computation.ok, true, JSON.stringify(computation));
         assert.equal(computation.result.result, '2*x');
         run.sympyResult = computation.result.result;
-        run.sympy = await sympyProcesses(child.pid);
+        run.sympy = await ownedBackendProcesses(child.pid, path.join(resources, 'sympy_server/sympy_server'));
         assert.ok(run.sympy.length >= 2, 'Must observe both PyInstaller bootloader and worker before shutdown');
       }
       assert.deepEqual(pageErrors, [], 'Installed renderer must not throw uncaught errors');
@@ -162,11 +183,13 @@ try {
       const result = await bounded(exited, 'Installed app did not exit cleanly within 30 seconds');
       if (result.error) throw result.error;
       assert.equal(result.code, 0);
-      for (const { pid, start } of run.sympy ?? []) {
-        assert.notEqual(await procIdentity(pid), start, `Owned SymPy process ${pid} survived application exit`);
+      for (const { pid, start, binary } of [...(run.sympy ?? []), ...(run.stt ?? [])]) {
+        assert.notEqual(await procIdentity(pid), start, `Owned process ${pid} (${binary}) survived application exit`);
       }
       if (run.sympy) run.sympyStopped = true;
+      if (run.stt) run.sttStopped = true;
       console.log(JSON.stringify({ attempt, loaded: true, isolatedData: true, exitCode: result.code,
+        sttResponded: run.sttResponded, sttStopped: run.sttStopped,
         ...(isLinux ? { manualUpdates: true, notePersisted: true, sympyStopped: true } : {}) }));
     } finally {
       if (child) {
