@@ -1,6 +1,6 @@
 # Ubuntu `.deb` 安装包构建与运行时适配设计
 
-2026-11-29。状态：设计阶段，尚未开始代码实施。面向 LogiNote 桌面端（Electron 35 + React 19 + TypeScript 5.8）在 Ubuntu / Debian 系 Linux 环境下的 `.deb` 打包、产物校验与运行时跨平台适配。
+2026-11-30。状态：阶段一已实施（Ubuntu x64 `.deb` 打包与运行时适配代码已完成，阶段二按需推进）。面向 LogiNote 桌面端（Electron 35 + React 19 + TypeScript 5.8）在 Ubuntu / Debian 系 Linux 环境下的 `.deb` 打包、产物校验与运行时跨平台适配。
 
 核心目标是：在不破坏现有 Windows NSIS 打包流程、事务发布机制与安全边界的前提下，为仓库新增可复现的 Ubuntu `.deb`（`x64`）打包链路，并修复 Linux 运行时中与 Windows 硬编码路径或 `.exe` 后缀耦合的子进程调用。
 
@@ -16,7 +16,7 @@
 
 ### 1.1 打包配置与资源声明
 
-当前 [electron-builder.yml](../electron-builder.yml) 仅声明了 `win.target: [nsis]`，未声明 `linux` 与 `deb` 目标，也未配置 Linux 所需的桌面元数据（`category`、`maintainer`、`icon`、`artifactName`）。
+当前 [electron-builder.yml](../electron-builder.yml) 仅声明了 `win.target: [nsis]`，未声明 `linux` 与 `deb` 目标，也未配置 Linux 所需的桌面元数据（`category`、`maintainer`、`icon`、`artifactName`、`executableName`、`deb.packageName`）。此外，[package.json](../package.json) 当前的 `"name"` 为 `"react-example"`，若不在 `electron-builder.yml` 中显式指定 `linux.executableName` 与 `deb.packageName`，生成的 `.deb` 包名及 `/usr/bin/` 可执行文件名会默认回落为 `react-example` 而非 `loginote`。
 
 `extraResources` 中包含三类依赖本机预构建或外部准备的目录：
 - `release/sympy_dist/sympy_server/`（由 `predist` → `npm run build:sympy` 生成）
@@ -25,16 +25,20 @@
 
 在 Linux 上执行 `electron-builder` 时，若上述目录缺失或包含 Windows 产物，会导致打包失败或将不可执行的 `.exe` 打入 `.deb`。
 
-### 1.2 安装包事务脚本与产物校验
+### 1.2 安装包事务脚本、产物校验与启动验收
 
 [scripts/build-installer.mjs](../scripts/build-installer.mjs) 已实现了较完善的隔离临时目录、输出目录锁（`build/installer-builds/*.lock`）、原子复制替换与失败回滚机制，且 [scripts/installer-output-integrity.mjs](../scripts/installer-output-integrity.mjs) 已在非 `win32` 平台自动跳过 Windows 完整性标签检查（`if (platform !== 'win32') return;`）。
 
-但 `validateInstallerArtifacts` 当前强绑定 Windows NSIS 产物：
-- 强制读取并校验 `latest.yml`
-- 强制要求产物后缀为 `.exe`、大小 >= 1 MiB、文件头为 `MZ`
-- 强制要求存在对应的 `.blockmap` 并校验其分块覆盖长度
-
-Linux `.deb` 构建默认不生成 `.exe`、`.blockmap` 或 `latest.yml`，因此直接复用当前校验函数必然失败。
+但当前仍有两处强绑定 Windows：
+1. `validateInstallerArtifacts` 强绑定 Windows NSIS 产物：
+   - 强制读取并校验 `latest.yml`
+   - 强制要求产物后缀为 `.exe`、大小 >= 1 MiB、文件头为 `MZ`
+   - 强制要求存在对应的 `.blockmap` 并校验其分块覆盖长度
+   Linux `.deb` 构建默认不生成 `.exe`、`.blockmap` 或 `latest.yml`，因此直接复用当前校验函数必然失败。
+2. [scripts/check-installed-startup.mjs](../scripts/check-installed-startup.mjs) 强绑定 Windows 运行环境：
+   - 硬编码断言已安装可执行文件名为 `loginote.exe`
+   - 环境变量白名单仅透传 Windows 变量（未透传 `DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`XAUTHORITY`）
+   - 仅设置 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`，未设置 `HOME` 与 `XDG_CONFIG_HOME`，导致 Linux 上 `os.homedir()` 预检直接失败。
 
 ### 1.3 Python 打包与子进程运行时硬编码
 
@@ -71,6 +75,7 @@ linux:
     - target: deb
       arch:
         - x64
+  executableName: "loginote"
   artifactName: "${productName}-${version}-${arch}.${ext}"
   icon: "public/loginote-mark.png"
   category: "Education;Office;"
@@ -80,29 +85,35 @@ linux:
     Comment: "Local-first Agentic Learning Workspace"
     StartupWMClass: "LogiNote"
 deb:
+  packageName: "loginote"
   depends:
-    - libgtk-3-0
+    - "libgtk-3-0 | libgtk-3-0t64"
     - libnotify4
     - libnss3
     - libxss1
     - libxtst6
     - xdg-utils
-    - libatspi2.0-0
+    - "libatspi2.0-0 | libatspi2.0-0t64"
     - libuuid1
     - libsecret-1-0
 ```
 
-关于 `extraResources` 中可选目录（`models/`、`release/stt_dist/stt_server/`）的处理原则：
-- 不把空占位目录或 Windows 二进制误打入 Linux `.deb`。
-- 在打包前脚本或 `electron-builder` 参数层按目标平台与目录是否存在决定是否包含可选资源；`sympy_server/` 作为阶段一核心能力，在 `dist:deb` 前通过跨平台化的 `build:sympy` 构建，并校验可执行权限（`0755`）。
+> 注：Ubuntu 24.04+ / 26.04 已完成 64-bit `time_t` 迁移，实际安装的包名为 `libgtk-3-0t64` 与 `libatspi2.0-0t64`，因此使用 `|` 兼容写法以同时覆盖 Ubuntu 22.04 与 24.04+/26.04。
+
+关于 `extraResources` 中可选目录（`models/`、`release/stt_dist/stt_server/`）的处理方案：
+- 保留 [electron-builder.yml](../electron-builder.yml) 中既有顶层 `extraResources` 不变，确保 Windows 打包行为零回归。
+- 在 [scripts/build-installer.mjs](../scripts/build-installer.mjs) 执行 `linux-deb` 构建时，在当前隔离暂存目录（`stage`）内生成一份过滤后的临时配置（通过 `--config <stage>/electron-builder.linux.json` 传入 `electron-builder`）：
+  - 对 `models/` 与 `release/stt_dist/stt_server/` 检查目录是否存在、是否非空且不包含 Windows `.exe` 文件；不满足条件时从本次 Linux 打包的 `extraResources` 中移除，避免缺失目录报错或误打入 Windows 二进制。
+  - `release/sympy_dist/sympy_server/` 作为阶段一核心能力，在 `dist:deb` 前通过跨平台化的 `build:sympy` 构建，并校验二进制存在且具备可执行权限（`0755`）。
 
 ### 2.3 安装包事务与产物校验扩展
 
 改造 [scripts/build-installer.mjs](../scripts/build-installer.mjs)，保持原有临时目录隔离、输出目录锁、原子发布与失败回滚逻辑完全不变，仅扩展产物校验与平台选择：
 
-1. **目标平台识别**：
-   - 根据命令行参数（如 `--linux` / `--win`）或当前 `process.platform` 识别本次打包的目标类型（`win-nsis` 或 `linux-deb`）。
-   - Windows 默认路径保持原样，不改变任何既有调用方式（`npm run dist` 在 Windows 下行为与改动前完全一致）。
+1. **目标平台识别与签名兼容**：
+   - `runInstallerBuild` 新增可选参数 `platform = process.platform`（便于单平台测试同时覆盖双平台分支）。
+   - 根据命令行参数（`--linux` / `--win`）优先识别目标类型（`linux-deb` / `win-nsis`）；未显式指定时按 `platform === 'linux'` 回退 `linux-deb`，其余保持 `win-nsis`。
+   - Windows 默认路径保持原样，不改变任何既有调用方式（`npm run dist` 在 Windows 下行为与改动前完全一致）；[scripts/check-installer-build.mjs](../scripts/check-installer-build.mjs) 中未传 `--win` 的既有 Windows 合成用例通过显式注入 `platform: 'win32'` 保持全量通过。
 2. **Linux `.deb` 产物校验（`validateDebArtifacts`）**：
    - 扫描暂存输出目录中的 `.deb` 文件，要求至少存在 1 个符合 `${productName}-${version}-*.deb` 命名规范的普通文件（拒绝符号链接、路径穿越和重复名称）。
    - 校验文件大小（>= 1 MiB）与 Debian `ar` 归档魔数（前 8 字节必须为 `!<arch>\n`）。
@@ -128,13 +139,13 @@ deb:
    - [src/electron/sympyServer.ts](../src/electron/sympyServer.ts)：`sympy_server${process.platform === 'win32' ? '.exe' : ''}`。
    - [src/electron/main.ts](../src/electron/main.ts)：`stt_server${process.platform === 'win32' ? '.exe' : ''}`；当打包态二进制文件不存在时，记录明确日志并优雅跳过启动，不影响主应用初始化和退出流程。
 4. **进程生命周期与退出**：
-   - 现有 [src/electron/ownedProcessShutdown.ts](../src/electron/ownedProcessShutdown.ts) 已在 `win32` 使用 `taskkill.exe`，在非 `win32` 使用标准信号退出；实现时需补充核对 Linux 下 `sympy_server` 退出不留孤儿进程、不阻塞应用关闭。
+   - 现有 [src/electron/ownedProcessShutdown.ts](../src/electron/ownedProcessShutdown.ts) 已在 `win32` 使用 `taskkill.exe`，在非 `win32` 使用 `child.kill()`。由于 Linux 下 PyInstaller `--onefile` 启动会产生 bootloader + 实际子进程两层结构，实施时需实测确认 `sympy_server` 退出不留孤儿进程、不阻塞应用关闭；若出现子进程残留，则在 Linux 下改为以独立进程组启动并通过 `process.kill(-pid, 'SIGTERM')` 终止整组。
 
 ### 2.5 Linux `.deb` 自动更新降级
 
 在 [src/electron/main.ts](../src/electron/main.ts) 中：
 - 判断 `process.platform === 'linux' && !process.env.APPIMAGE` 时，认为当前为包管理器安装的 Linux 发行版（如 `.deb`）。
-- 渲染进程触发「检查更新」时，不调用 `autoUpdater.downloadUpdate()` / `autoUpdater.quitAndInstall()`，而是返回明确状态或提示用户前往 GitHub Releases 获取新版本 `.deb`，避免运行时抛出误导性错误。
+- 统一拦截 `updater:check`、`updater:download` 与 `updater:quit-and-install` 三个 IPC 处理器：不调用 `autoUpdater.checkForUpdates()` / `downloadUpdate()` / `quitAndInstall()`，而是返回明确的降级状态提示用户前往 GitHub Releases 获取新版本 `.deb`，避免运行时抛出误导性错误或未捕获异常。
 
 ---
 
@@ -142,14 +153,15 @@ deb:
 
 | 文件 | 变更性质 | 说明 |
 | --- | --- | --- |
-| [electron-builder.yml](../electron-builder.yml) | 修改 | 新增 `linux` / `deb` 配置与桌面元数据；保持 `win` / `nsis` 不变 |
+| [electron-builder.yml](../electron-builder.yml) | 修改 | 新增 `linux` / `deb` 配置（含 `executableName`、`deb.packageName`、`t64` 兼容依赖与桌面元数据）；保持 `win` / `nsis` 不变 |
 | [package.json](../package.json) | 修改 | 新增 `dist:deb` 脚本（本地构建，`--publish never`） |
-| [scripts/build-installer.mjs](../scripts/build-installer.mjs) | 修改 | 增加 Linux `.deb` 产物识别与校验分支；保留原有锁与回滚事务 |
-| [scripts/check-installer-build.mjs](../scripts/check-installer-build.mjs) | 修改 | 保留全部 Windows 事务断言，新增 Linux `.deb` 合成产物校验、截断/非法魔数/版本错配拦截用例 |
+| [scripts/build-installer.mjs](../scripts/build-installer.mjs) | 修改 | 增加 `platform` 注入、Linux `.deb` 临时配置过滤与产物校验分支；保留原有锁与回滚事务 |
+| [scripts/check-installer-build.mjs](../scripts/check-installer-build.mjs) | 修改 | 保留全部 Windows 事务断言（显式 `platform: 'win32'`），新增 Linux `.deb` 合成产物校验、截断/非法魔数/版本错配拦截用例 |
+| [scripts/check-installed-startup.mjs](../scripts/check-installed-startup.mjs) | 修改 | 按平台适配已安装可执行文件名（`loginote` / `loginote.exe`）、隔离 `HOME`/`XDG_CONFIG_HOME` 及透传 Linux 显示环境变量 |
 | [scripts/build-sympy.cjs](../scripts/build-sympy.cjs) | 修改 | 跨平台路径与输出二进制名（Linux 无 `.exe`） |
 | `src/electron/pythonRuntime.ts`（拟新增） | 新增 | 统一解析本机 `python3`/`python` 及打包态二进制后缀 |
 | [src/electron/sympyServer.ts](../src/electron/sympyServer.ts) | 修改 | 使用跨平台二进制名与 Python 解释器解析 |
-| [src/electron/main.ts](../src/electron/main.ts) | 修改 | STT 跨平台二进制名与缺失优雅降级；Linux `.deb` 自动更新降级 |
+| [src/electron/main.ts](../src/electron/main.ts) | 修改 | STT 跨平台二进制名与缺失优雅降级；Linux `.deb` 自动更新三处 IPC 统一降级 |
 | [src/electron/pdf.ts](../src/electron/pdf.ts) / [src/electron/pdfMaterial.ts](../src/electron/pdfMaterial.ts) | 修改 | 使用跨平台 Python 解释器解析 |
 | [README.md](../README.md) | 修改（阶段一完成后） | 补充 Ubuntu `.deb` 本地构建前置条件与限制说明 |
 
