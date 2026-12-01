@@ -44,6 +44,35 @@ nsis:
   perMachine: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
+linux:
+  target:
+    - target: deb
+      arch: [x64]
+  executableName: "loginote"
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+  icon: "public/loginote-mark.png"
+  category: "Education;Office;"
+  maintainer: "LogiNote Contributors"
+  desktop:
+    entry:
+      Name: "LogiNote"
+      Comment: "Local-first Agentic Learning Workspace"
+      StartupWMClass: "LogiNote"
+deb:
+  packageName: "loginote"
+  artifactName: "${productName}-${version}-x64.${ext}"
+  afterInstall: "scripts/deb-postinst.sh"
+  afterRemove: "scripts/deb-postrm.sh"
+  depends:
+    - "libgtk-3-0 | libgtk-3-0t64"
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - "libatspi2.0-0 | libatspi2.0-0t64"
+    - libuuid1
+    - libsecret-1-0
 publish:
   provider: github
   owner: GlimmerElve

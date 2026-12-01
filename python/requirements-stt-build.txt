@@ -1,0 +1,5 @@
+PyInstaller==6.22.3
+numpy==2.5.5
+PyAudio==0.2.14
+sherpa-onnx==2.0.3
+websockets==17.4

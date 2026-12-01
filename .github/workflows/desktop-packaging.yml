@@ -1,0 +1,95 @@
+name: Desktop packaging checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package and start on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      LOGINOTE_PLAYWRIGHT_MODULES: ${{ github.workspace }}/build/startup-tools/node_modules
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install Ubuntu build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apparmor build-essential dpkg-dev fakeroot portaudio19-dev xauth xvfb
+
+      - name: Install desktop and Python dependencies
+        shell: bash
+        run: |
+          npm ci
+          npm install --prefix build/startup-tools --no-package-lock --no-audit --no-fund playwright@1.56.1
+          python -m pip install -r python/requirements-stt-build.txt sympy antlr4-python3-runtime==4.11
+
+      - name: Check packaging and runtime contracts
+        shell: bash
+        run: |
+          npm run check:installer-build
+          npm run check:electron-build
+          npm run check:startup-maintenance
+          npm run check:application-shutdown
+          npm run check:python-runtime
+
+      - name: Build STT without model weights
+        run: npm run build:stt
+
+      - name: Build and install the Debian package
+        if: runner.os == 'Linux'
+        run: |
+          npm run dist:deb
+          version=$(node -p "require('./package.json').version")
+          package="./release/LogiNote-${version}-x64.deb"
+          dpkg-deb --info "$package"
+          sudo apt-get install -y "$package"
+          mkdir -p build/startup-evidence
+          xvfb-run -a node scripts/check-installed-startup.mjs /usr/bin/loginote build/startup-evidence --require-stt
+
+      - name: Build and install the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = node -p "require('./package.json').version"
+          $installer = Get-Item "release/LogiNote-Setup-$version.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP LogiNote
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "NSIS exited with code $($setup.ExitCode)" }
+          New-Item -ItemType Directory -Force build/startup-evidence | Out-Null
+          node scripts/check-installed-startup.mjs (Join-Path $installDir LogiNote.exe) build/startup-evidence --require-stt
+
+      - name: Archive installers and startup evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-package-${{ matrix.os }}
+          retention-days: 7
+          path: |
+            release/LogiNote-*-x64.deb
+            release/LogiNote-Setup-*.exe
+            release/LogiNote-Setup-*.exe.blockmap
+            release/latest.yml
+            build/startup-evidence/**

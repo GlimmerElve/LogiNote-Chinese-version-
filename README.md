@@ -229,7 +229,7 @@ npm.cmd run electron
 
 ### Windows 安装包构建与分发
 
-完整打包还需要 PATH 中可用的 PyInstaller、本地模型，以及 `release/stt_dist/stt_server/` 中的预编译语音后端。`predist` 会重建 SymPy，但**不会替你生成语音后端**。
+`predist` 使用 PATH 中的 PyInstaller 重建 SymPy。若安装包需要离线语音或本地嵌入，请先按[离线模型准备说明](#准备离线语音和嵌入模型)准备对应资源。`dist` 不会替你构建 STT。
 
 在普通 PowerShell 中进入仓库根目录，执行：
 
@@ -256,6 +256,54 @@ node scripts/check-installed-startup.mjs "D:\安装目录\LogiNote.exe" "D:\Logi
 ```
 
 此检查不运行安装器；它创建合成数据目录，验证实际应用的主页面、preload、数据根 IPC、正常退出和再次启动，不读取真实学习库、不调用云端模型。需要开发环境的 Playwright，可用 `LOGINOTE_PLAYWRIGHT_MODULES` 指定已有的 `node_modules` 目录。打包本身不依赖 Playwright。
+
+### 在 Ubuntu x64 上构建和安装 `.deb`
+
+使用 Node.js 和 npm 在 Ubuntu 上安装桌面依赖。构建需要 `build-essential`、`dpkg-dev`、`fakeroot`、`python3` 和 `python3-venv`。不要复用 Windows 的 `node_modules`。在仓库根目录执行：
+
+```bash
+npm ci
+python3 -m venv build/deb-python
+source build/deb-python/bin/activate
+python -m pip install pyinstaller sympy antlr4-python3-runtime==4.11
+npm run dist:deb
+```
+
+产物是 `release/LogiNote-<版本>-x64.deb`。命令不会上传文件。包中自带 Linux SymPy 服务。若需要离线语音，请先在同一台 Linux x64 构建机上运行 `npm run build:stt`，再准备离线模型并运行 `npm run dist:deb`。缺少 STT 或模型时仍可构建最小安装包。用 `dpkg-deb --info` 查看包信息。安装时，将下例中的文件名换为实际产物，APT 会解析运行依赖（如 GTK 3、NSS 和 AT-SPI）：
+
+```bash
+sudo apt install ./release/LogiNote-1.1.2-x64.deb
+loginote
+```
+
+在支持 AppArmor 4.0 profile 的 Ubuntu 上，安装脚本会尝试加载 `/etc/apparmor.d/loginote`。该配置只给 `/opt/LogiNote/loginote` 使用 Chromium 用户命名空间沙箱所需的 `userns`，不关闭沙箱，也不修改系统的 AppArmor 开关。不支持该 profile 的系统仍可完成安装。
+
+PDF 解析脚本使用应用启动时 PATH 中的 `python3`，没有 `python3` 时使用 `python`。如果需要 Python 版 PDF 文本抽取或页面预览，请为该解释器安装 `pymupdf` 和 `pdfplumber`。缺少依赖时，文本抽取可回退到应用内解析器，页面预览仍需 Python 依赖。
+
+`.deb` 不支持应用内自动更新。请从 [GitHub Releases](https://github.com/GlimmerElve/LogiNote-Chinese-version-/releases) 获取新版 `.deb`（如果已发布），再用 APT 安装。
+
+### 准备离线语音和嵌入模型
+
+1. 若需要离线语音，在构建安装包的目标系统上创建并激活 Python 3.12 虚拟环境。Ubuntu 上还需安装 `build-essential` 和 `portaudio19-dev`；Windows x64 使用 PyAudio 的预编译 wheel。在该环境中运行：
+
+   ```bash
+   python -m pip install -r python/requirements-stt-build.txt
+   npm run build:stt
+   ```
+
+   成功时脚本会实际运行冻结后的依赖检查。二进制输出到 `release/stt_dist/stt_server/stt_server`，Windows 上的文件名为 `stt_server.exe`。构建不打入模型，也不需要麦克风。
+
+2. 按需下载模型并放入仓库根目录的 `models/`。以下为运行时路径：
+
+   | 功能 | 来源和许可 | 放置路径 |
+   | --- | --- | --- |
+   | SenseVoice 语音识别 | 下载 [sherpa-onnx 的 SenseVoice CPU 模型归档](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2)。量化权重源自 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)，适用其模型卡链接的 [FunASR 模型许可](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，不是应用的 MIT 许可。 | 将归档中的 `model.int8.onnx` 保存为 `models/sherpa-onnx-sense-voice/model_q8.onnx`，将 `tokens.txt` 放到同一目录。 |
+   | Silero VAD 分句 | 下载 [sherpa-onnx 提供的 Silero VAD ONNX](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)。[Silero VAD 许可](https://github.com/snakers4/silero-vad/blob/master/LICENSE)为 MIT。 | `models/sherpa-onnx-sense-voice/silero-vad/model.onnx` |
+   | 本地文本嵌入 | 使用 [Xenova 的 Transformers.js ONNX 转换版](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2)。[原始 sentence-transformers 模型卡](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)标注 Apache-2.0；Xenova 转换版模型卡没有另列许可。 | 保留模型仓库的相对路径，将 `config.json`、`tokenizer.json`、`tokenizer_config.json`、`special_tokens_map.json` 和 `onnx/model_quantized.onnx` 放在 `models/Xenova/paraphrase-multilingual-MiniLM-L12-v2/` 下。 |
+
+3. 打包前确认 `models/` 是实际文件目录，不是 Hugging Face 缓存中的符号链接树。按目标系统重新打包；安装版读取安装目录的 `resources/models/`，不会自动联网补齐缺失模型。
+
+不要提交 `models/`、模型权重或本地生成的可执行文件。自己用的模型不会随仓库或 CI 安装包分发。若另行分发含模型的安装包，请先核对每个模型的条款，并随包保留所需的署名和许可。
 
 ### 开发检查
 

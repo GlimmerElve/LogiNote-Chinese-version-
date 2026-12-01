@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { getPdfExtractScriptPath } from './pdf.ts';
+import { resolvePythonCommand } from './pythonRuntime.ts';
 import { isLocalRasterDataUrl } from '../services/textbook/localImages.ts';
 import { MaterialError } from '../services/textbook/materialScope.ts';
 
@@ -14,7 +15,7 @@ export function readPdfVisual(file: string, page?: number, region?: [number, num
     return Promise.reject(new MaterialError('INVALID_REQUEST', 'PDF 区域无效'));
   }
   return new Promise((resolve, reject) => {
-    const child = spawn('python', [path.join(path.dirname(script), 'material_visual.py'), file, ...(page ? [String(page)] : []), ...(region ? region.map(String) : [])],
+    const child = spawn(resolvePythonCommand(), [path.join(path.dirname(script), 'material_visual.py'), file, ...(page ? [String(page)] : []), ...(region ? region.map(String) : [])],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '', done = false;
     const finish = (error?: Error, result?: { pageCount?: number; dataUrl?: string; alt?: string }) => {

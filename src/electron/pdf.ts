@@ -1,5 +1,6 @@
 import { readFile } from 'fs/promises';
 import { spawn } from 'child_process';
+import { resolvePythonCommand } from './pythonRuntime.ts';
 import type { DocumentPreprocessingMetadata, SourceBlockKind } from '../types.ts';
 import { preprocessPdfBlocks, type PdfRawBlock } from './pdfPreprocessing.ts';
 
@@ -157,7 +158,7 @@ function extractPdfDocumentPymupdf(filePath: string): Promise<PdfExtractedDocume
       return;
     }
 
-    const child = spawn('python', [pdfExtractScript, filePath], {
+    const child = spawn(resolvePythonCommand(), [pdfExtractScript, filePath], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

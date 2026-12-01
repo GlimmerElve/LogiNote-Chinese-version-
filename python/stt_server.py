@@ -453,8 +453,14 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="SenseVoice STT WebSocket server")
     parser.add_argument("--port", type=int, default=8765, help="WebSocket 监听端口")
+    parser.add_argument("--check-runtime", action="store_true", help="Check frozen imports without opening a microphone or loading models")
     args = parser.parse_args()
-    try:
-        asyncio.run(main(args.port))
-    except KeyboardInterrupt:
-        pass
+    if args.check_runtime:
+        _get_pyaudio()
+        assert callable(websockets.serve)
+        print("PASS STT runtime imports (no models or microphone)")
+    else:
+        try:
+            asyncio.run(main(args.port))
+        except KeyboardInterrupt:
+            pass

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import { assertInstallerOutputIntegrity, nearestExistingOutputDirectory } from './installer-output-integrity.mjs';
 
@@ -56,6 +56,96 @@ export async function validateInstallerArtifacts(directory, version) {
   const primary = metadata.files.find(entry => decodeURIComponent(entry.url) === metadata.path);
   if (!primary || metadata.sha512 !== primary.sha512) throw new Error('Update metadata references an absent or inconsistent installer');
   return [...names, 'latest.yml']; // Publish update metadata last.
+}
+
+async function hasHeader(file, magic) {
+  const handle = await fs.open(file, 'r');
+  const header = Buffer.alloc(magic.length);
+  try { await handle.read(header, 0, header.length, 0); } finally { await handle.close(); }
+  return header.equals(magic);
+}
+
+export async function validateDebArtifacts(directory, { productName, version, packageName }, {
+  names, run = spawnSync,
+} = {}) {
+  names ??= (await fs.readdir(directory)).filter(name => /\.deb$/iu.test(name)).sort();
+  if (!names.length) throw new Error('Missing Debian package');
+  const prefix = `${productName}-${version}-`;
+  const seen = new Set();
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !/^[\w-]+\.deb$/u.test(name.slice(prefix.length)) ||
+        /[\\/]/u.test(name) || path.basename(name) !== name || seen.has(name.toLowerCase())) {
+      throw new Error(`Unsafe, unexpected or duplicate Debian artifact name: ${name}`);
+    }
+    seen.add(name.toLowerCase());
+    const file = path.join(directory, name);
+    const info = await fs.lstat(file);
+    if (!info.isFile() || info.size < 1024 * 1024) throw new Error(`Incomplete Debian package: ${name}`);
+    if (!await hasHeader(file, Buffer.from('!<arch>\n'))) throw new Error(`Invalid Debian archive header: ${name}`);
+    const fields = run('dpkg-deb', ['--show', '--showformat=${Package}\n${Version}\n${Architecture}\n', file], { encoding: 'utf8', windowsHide: true });
+    if (fields.error?.code === 'ENOENT') continue;
+    if (fields.error || fields.status !== 0) throw new Error(`Invalid Debian package metadata: ${name}`, { cause: fields.error });
+    const [actualPackage, actualVersion, architecture] = fields.stdout.trim().split(/\r?\n/u);
+    if (actualPackage !== packageName || actualVersion !== version || architecture !== 'amd64') {
+      throw new Error(`Debian package metadata mismatch: ${name} (${actualPackage} ${actualVersion} ${architecture})`);
+    }
+    const contents = run('dpkg-deb', ['--contents', file], { stdio: 'ignore', windowsHide: true });
+    if (contents.error || contents.status !== 0) throw new Error(`Invalid Debian package contents: ${name}`, { cause: contents.error });
+  }
+  return names;
+}
+
+async function isLinuxSttExecutable(file) {
+  const info = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!info?.isFile() || !(info.mode & 0o111)) return false;
+  const header = Buffer.alloc(64);
+  const handle = await fs.open(file, 'r');
+  try {
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === header.length && header.subarray(0, 7).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])) &&
+      [2, 3].includes(header.readUInt16LE(16)) && header.readUInt16LE(18) === 62;
+  } finally { await handle.close(); }
+}
+
+async function isLinuxResource(directory) {
+  if (!await exists(directory) || !(await fs.lstat(directory)).isDirectory()) return false;
+  let files = 0;
+  async function visit(parent) {
+    for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+      if (/\.exe$/iu.test(entry.name)) return false;
+      if (entry.isDirectory()) {
+        if (!await visit(path.join(parent, entry.name))) return false;
+      } else if (entry.isFile()) files++;
+      else return false;
+    }
+    return true;
+  }
+  return await visit(directory) && files > 0;
+}
+
+async function writeLinuxConfig(root, stage, config) {
+  const extraResources = [];
+  for (const resource of config.extraResources) {
+    const destination = resource.to?.replace(/\/$/u, '');
+    if (destination === 'models' || destination === 'stt_server') {
+      const directory = path.join(root, resource.from);
+      if (!await isLinuxResource(directory)) continue;
+      if (destination === 'stt_server' && !await isLinuxSttExecutable(path.join(directory, 'stt_server'))) continue;
+    }
+    extraResources.push(destination === 'sympy_server' ? { ...resource, filter: ['sympy_server'] } : resource);
+  }
+  const sympy = path.join(root, 'release/sympy_dist/sympy_server/sympy_server');
+  const info = await fs.lstat(sympy).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!info?.isFile() || !(info.mode & 0o111) || !await hasHeader(sympy, Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
+    throw new Error('Missing executable Linux SymPy ELF; run npm run build:sympy on Linux');
+  }
+  const profile = path.join(stage, 'loginote.apparmor');
+  await fs.copyFile(path.join(root, 'scripts/apparmor/loginote'), profile);
+  await fs.chmod(profile, 0o644);
+  const deb = { ...config.deb, fpm: [...(config.deb.fpm ?? []), `${profile}=/etc/apparmor.d/loginote`] };
+  const filename = path.join(stage, 'electron-builder.linux.json');
+  await fs.writeFile(filename, JSON.stringify({ ...config, extraResources, deb }));
+  return filename;
 }
 
 /** Generated build artifacts only: create a new file in the destination rather
@@ -119,7 +209,7 @@ export async function publishInstallerArtifacts(source, destination, names, io =
 }
 
 export async function runInstallerBuild({ rootDir = repository, args = [], env = process.env, spawnProcess = spawn,
-  verifyOutput = assertInstallerOutputIntegrity, warn = message => console.warn(message) } = {}) {
+  platform = process.platform, verifyOutput = assertInstallerOutputIntegrity, warn = message => console.warn(message) } = {}) {
   const root = await fs.realpath(rootDir);
   const config = loadYaml(await fs.readFile(path.join(root, 'electron-builder.yml'), 'utf8'));
   let output = config?.directories?.output || 'release';
@@ -131,6 +221,9 @@ export async function runInstallerBuild({ rootDir = repository, args = [], env =
       if (!output) throw new Error('An explicit installer output directory is required');
     } else forwarded.push(args[i]);
   }
+  const linux = forwarded.includes('--linux'), win = forwarded.includes('--win');
+  if (linux && win) throw new Error('Build Linux and Windows installers in separate transactions');
+  const target = linux || (!win && platform === 'linux') ? 'linux-deb' : 'win-nsis';
   const finalOutput = path.resolve(root, output);
   if (finalOutput === root || finalOutput === path.parse(finalOutput).root) throw new Error('Installer output must not be a workspace or drive root');
   await verifyOutput([await nearestExistingOutputDirectory(finalOutput)]);
@@ -154,8 +247,11 @@ export async function runInstallerBuild({ rootDir = repository, args = [], env =
     stage = await fs.mkdtemp(path.join(realParent, 'run-'));
     const temporary = path.join(stage, 'temp'), artifacts = path.join(stage, 'artifacts');
     await fs.mkdir(temporary); await fs.mkdir(artifacts);
+    const targetArgs = target === 'linux-deb'
+      ? [...(linux ? [] : ['--linux', 'deb']), '--x64', '--config', await writeLinuxConfig(root, stage, config)]
+      : [];
     const command = ['--require', path.join(root, 'scripts/electron-builder-utf8.cjs'), path.join(root, 'node_modules/electron-builder/cli.js'),
-      ...forwarded, `--config.directories.output=${artifacts}`];
+      ...forwarded, ...targetArgs, `--config.directories.output=${artifacts}`];
     const code = await new Promise((resolve, reject) => {
       const child = spawnProcess(process.execPath, command, { cwd: root, env: { ...env, TEMP: temporary, TMP: temporary, TMPDIR: temporary }, stdio: 'inherit', windowsHide: true });
       let cancelled = false;
@@ -168,9 +264,14 @@ export async function runInstallerBuild({ rootDir = repository, args = [], env =
     });
     if (code !== 0) { warn(`[installer-build] Failed workspace retained at ${stage}`); return { code, stage }; }
     const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-    const names = await validateInstallerArtifacts(artifacts, manifest.version);
+    const validate = target === 'linux-deb'
+      ? (directory, names) => validateDebArtifacts(directory, {
+        productName: config.productName, version: manifest.version, packageName: config.deb.packageName,
+      }, { names })
+      : directory => validateInstallerArtifacts(directory, manifest.version);
+    const names = await validate(artifacts);
     const backups = await publishInstallerArtifacts(artifacts, finalOutput, names, fs, verifyOutput);
-    await validateInstallerArtifacts(finalOutput, manifest.version);
+    await validate(finalOutput, names);
     published = true;
     console.log(`Installer build complete: ${names.length} verified artifacts published to ${finalOutput}`);
     if (backups.length) warn(`[installer-build] Previous artifacts retained: ${backups.join(', ')}`);
