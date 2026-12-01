@@ -1,6 +1,6 @@
 # Ubuntu `.deb` 安装包构建与运行时适配设计
 
-2026-11-30。阶段一与阶段二的代码已实施。阶段二已验证本机 Ubuntu x64 的 `.deb` 和包内 STT，完整安装启动仍待 CI 验收。[第 6 节](#6-阶段二实施与验证)区分了本机与远端的验证范围。
+2026-12-01。阶段一与阶段二的代码已实施，并在本机 Ubuntu x64、fork 双平台 CI（`ubuntu-latest` + `windows-latest`）及 Windows 实机上完成安装包构建、安装与启动验收。[第 6 节](#6-阶段二实施与验证)区分了已验证范围与未测边界。
 
 核心目标是：在不破坏现有 Windows NSIS 打包流程、事务发布机制与安全边界的前提下，为仓库新增可复现的 Ubuntu `.deb`（`x64`）打包链路，并修复 Linux 运行时中与 Windows 硬编码路径或 `.exe` 后缀耦合的子进程调用。
 
@@ -229,6 +229,8 @@ deb:
 
 Run `46340510645` 的 Ubuntu 日志显示，第二次启动时 STT 尚未监听，探针却已记录成功。Playwright `waitForFunction` 把异步谓词返回的 Promise 当作真值。现在探针逐次等待 WebSocket 返回 `final`，再记录 STT 进程并验证它们在退出后消失。
 
-同一运行的 Windows 安装器返回 `0xC0000005`。electron-builder 25.1.8 的每用户安装路径代码与 [上游崩溃记录 #8536](https://github.com/electron-userland/electron-builder/issues/8536) 吻合。26.12.0 纳入了 [路径缓冲区修复 #9769](https://github.com/electron-userland/electron-builder/pull/9769)，无需修改 NSIS 安装选项或静默参数。此运行没有崩溃转储，仍需在 fork 的 `windows-latest` 和 Windows 真机上确认安装与启动。
+同一运行的 Windows 安装器返回 `0xC0000005`。electron-builder 25.1.8 的每用户安装路径代码与 [上游崩溃记录 #8536](https://github.com/electron-userland/electron-builder/issues/8536) 吻合。26.12.0 纳入了 [路径缓冲区修复 #9769](https://github.com/electron-userland/electron-builder/pull/9769)，无需修改 NSIS 安装选项或静默参数。
 
-未验证修正后的 fork 双平台 CI、真实麦克风转写及嵌入推理。测试未下载模型。
+修复后在 fork 仓库复测 [GitHub Actions Run 46361062423](https://github.com/Lifeistrange/LogiNote-Chinese-version-/actions/runs/46361062423)（`30d4a32`），`ubuntu-latest`（4m30s）与 `windows-latest`（8m3s）均已全部通过：Ubuntu 完成 `.deb` 构建、APT 安装及两次隔离启动（含 `sttResponded`、`sttStopped`、`sympyStopped`、`notePersisted`）；Windows 完成 NSIS 构建、`/S /D=...` 静默安装及两次隔离启动（含 `sttResponded`）。随后从该 Run 下载 `desktop-package-windows-latest` 中的 `LogiNote-Setup-1.1.2.exe` 在 Windows 实机安装运行，表现正常。
+
+未验证边界：真实麦克风转写及离线嵌入/语音模型推理（因 `models/` 权重不入库，测试未下载模型）。
