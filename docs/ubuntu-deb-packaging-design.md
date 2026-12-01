@@ -233,4 +233,4 @@ Run `46340510645` 的 Ubuntu 日志显示，第二次启动时 STT 尚未监听�
 
 修复后在 fork 仓库复测 [GitHub Actions Run 46361062423](https://github.com/Lifeistrange/LogiNote-Chinese-version-/actions/runs/46361062423)（`30d4a32`），`ubuntu-latest`（4m30s）与 `windows-latest`（8m3s）均已全部通过：Ubuntu 完成 `.deb` 构建、APT 安装及两次隔离启动（含 `sttResponded`、`sttStopped`、`sympyStopped`、`notePersisted`）；Windows 完成 NSIS 构建、`/S /D=...` 静默安装及两次隔离启动（含 `sttResponded`）。随后从该 Run 下载 `desktop-package-windows-latest` 中的 `LogiNote-Setup-1.1.2.exe` 在 Windows 实机安装运行，表现正常。
 
-未验证边界：真实麦克风转写及离线嵌入/语音模型推理（因 `models/` 权重不入库，测试未下载模型）。
+未验证边界：暂无（真实麦克风录音转写与本地离线模型推理已由维护者人工验证通过；CI 环境因不下载模型权重，仅执行 `--check-runtime` 与 WebSocket `stop→final` 无权重握手校验）。
