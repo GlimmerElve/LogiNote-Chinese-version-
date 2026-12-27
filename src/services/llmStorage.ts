@@ -23,7 +23,7 @@ function validateWorkflowThinking(value: unknown): void {
     || Object.values(value).some(mode => !['default', 'off', 'low', 'medium', 'high'].includes(mode)))) throw new Error('模型工作流思考设置格式错误');
 }
 
-function normalizeLlmSettings(raw: unknown): LlmSettings {
+export function normalizeLlmSettings(raw: unknown): LlmSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('模型配置格式错误');
   const value = raw as LlmSettings;
   if (!Array.isArray(value.providers) || value.providers.some(provider => !provider || typeof provider !== 'object'
