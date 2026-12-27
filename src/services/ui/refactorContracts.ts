@@ -50,7 +50,7 @@ export const SURFACE_SHELL_POLICY: Readonly<Record<RefactorSurfaceId, SurfaceShe
   timeline: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
   plan: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
   documents: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
-  settings: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: true, ownsNavigation: false },
+  settings: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
   learn: { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
   'review-picker': { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },
   'scene-builder': { shell: 'workspace', showGlobalHeader: true, showGlobalSidebar: false, ownsNavigation: false },

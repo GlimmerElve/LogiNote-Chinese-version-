@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LlmSettings, LlmProvider, LlmApiType, LlmWorkflowId, type LlmThinkingPreference } from '../types';
-import { Cpu, Plus, Trash2, Check, X, Wifi, Loader2, Settings, RefreshCw, Info, ChevronDown } from 'lucide-react';
+import { Cpu, Plus, Trash2, Check, X, Wifi, Loader2, Settings, RefreshCw, Info, ChevronDown, Save, Layers, BookOpen, Sparkles } from 'lucide-react';
 import { useDialog } from './useDialog';
 import { clearNewLlmProviderDraft, readNewLlmProviderDraft, updateNewLlmProviderDraft } from '../services/ui/newLlmProviderDraft';
 import type { LlmProbeResponse } from '../electron/ipcTypes';
 import { flushLlmSettingsWrites, hasUnsavedLlmSettings } from '../services/llmStorage';
 import { addLlmProviderWithInitialRoutes, getLlmProviderRouteId } from '../services/llmProviderSelection';
 import { describeThinkingPreference } from '../services/llmThinkingPolicy';
+import { deleteLlmConfigGroup, getLlmConfigGroups, LlmConfigGroup, saveLlmConfigGroup, updateLlmConfigGroup } from '../services/llmConfigGroups';
 
 interface LlmSettingsPanelProps {
   llmSettings: LlmSettings;
@@ -117,6 +118,12 @@ const WORKFLOW_GROUPS: Array<{ label: string; description?: string; workflows: L
   },
 ];
 
+/** 全部工作流：WORKFLOW_BINDING_LIST 与所有分组内的 workflow 去重。 */
+const ALL_WORKFLOWS: LlmWorkflowId[] = Array.from(new Set([
+  ...WORKFLOW_BINDING_LIST,
+  ...WORKFLOW_GROUPS.flatMap(group => group.workflows),
+])) as LlmWorkflowId[];
+
 export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings, onUpdate }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showAddForm, setShowAddFormState] = useState(() => readNewLlmProviderDraft().open);
@@ -131,6 +138,62 @@ export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings,
   const [probePending, setProbePending] = useState<Record<string, boolean>>({});
   const [modelDiscovery, setModelDiscovery] = useState<Record<string, { pending: boolean; error?: string; count?: number }>>({});
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<LlmConfigGroup | null>(null);
+  const [showGroups, setShowGroups] = useState(false);
+  const [configGroups, setConfigGroups] = useState<LlmConfigGroup[]>(() => getLlmConfigGroups());
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupNote, setNewGroupNote] = useState('');
+  const [groupError, setGroupError] = useState('');
+  const [applyTarget, setApplyTarget] = useState<LlmConfigGroup | null>(null);
+  const [groupNotice, setGroupNotice] = useState('');
+  const groupNoticeTimer = useRef<number | null>(null);
+  const refreshConfigGroups = () => {
+    setConfigGroups(getLlmConfigGroups());
+    setGroupError('');
+  };
+  const flashGroupNotice = (message: string) => {
+    setGroupNotice(message);
+    if (groupNoticeTimer.current !== null) window.clearTimeout(groupNoticeTimer.current);
+    groupNoticeTimer.current = window.setTimeout(() => setGroupNotice(''), 3000);
+  };
+  useEffect(() => {
+    return () => {
+      if (groupNoticeTimer.current !== null) window.clearTimeout(groupNoticeTimer.current);
+    };
+  }, []);
+  const handleSaveGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) {
+      setGroupError('请先填写配置组名称。');
+      return;
+    }
+    const settings = settingsRef.current;
+    const now = new Date().toISOString();
+    const existing = getLlmConfigGroups().find(item => item.name === name);
+    const group: LlmConfigGroup = existing
+      ? { ...existing, settings: structuredClone(settings), updatedAt: now }
+      : { id: 'grp-' + now.replace(/[:.]/g, '-') , name, createdAt: now, updatedAt: now, settings: structuredClone(settings) };
+    saveLlmConfigGroup(group);
+    setNewGroupName('');
+    setNewGroupNote('');
+    refreshConfigGroups();
+    flashGroupNotice(existing ? `已用当前配置更新「${name}」。` : `已保存配置组「${name}」。`);
+  };
+  const handleApplyGroup = () => {
+    const target = applyTarget;
+    setApplyTarget(null);
+    if (!target) return;
+    const next = structuredClone(target.settings);
+    settingsRef.current = next;
+    providersRef.current = next.providers;
+    onUpdate(next);
+    updateLlmConfigGroup(target.id, target.name, structuredClone(next));
+    refreshConfigGroups();
+    flashGroupNotice(`已应用配置组「${target.name}」。`);
+  };
+  const handleDeleteGroup = (group: LlmConfigGroup) => {
+    setDeleteGroupTarget(group);
+  };
   const addingProvider = useRef(false);
   const testingProviders = useRef(new Set<string>());
   const providerRevisions = useRef(new Map<string, number>());
@@ -370,6 +433,17 @@ export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings,
     settingsRef.current = updated; onUpdate(updated);
   };
 
+  /** 把该供应商应用到全部工作流：所有 workflow 都指向此 provider，并设为默认 */
+  const handleApplyToAllWorkflows = (providerId: string) => {
+    const settings = settingsRef.current;
+    const target = settings.providers.find(item => item.id === providerId && item.enabled);
+    if (!target) return;
+    const next = { ...settings.workflowBinding };
+    for (const wf of ALL_WORKFLOWS) next[wf] = providerId;
+    const updated = { ...settings, defaultProviderId: providerId, workflowBinding: next };
+    settingsRef.current = updated; onUpdate(updated);
+  };
+
   const handleThinkingPreference = (workflows: LlmWorkflowId[], preference: string) => {
     if (!THINKING_PREFERENCES.some(option => option.value === preference)) return;
     const settings = settingsRef.current;
@@ -478,8 +552,86 @@ export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings,
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-bold text-[var(--ln-text-primary)] flex items-center gap-1.5"><Cpu className="w-4 h-4 text-[var(--ln-accent)]" />AI 模型配置</h3>
-        <button type="button" ref={addButtonRef} aria-expanded={showAddForm} aria-controls="llm-add-provider" onClick={() => { addingProvider.current = false; setShowAddForm(true); }} className="min-h-11 px-2.5 py-1 rounded-lg bg-[var(--ln-accent)] text-[var(--ln-bg-surface)] text-xs font-semibold hover:bg-[var(--ln-accent-hover)] transition flex items-center gap-1"><Plus className="w-4 h-4" />添加供应商</button>
+        <div className="flex items-center gap-1">
+          <button type="button" aria-expanded={showGroups} aria-controls="llm-config-groups" onClick={() => setShowGroups(open => !open)} className="min-h-11 px-2.5 py-1 rounded-lg border border-[var(--ln-border)] bg-[var(--ln-bg-surface)] text-xs font-semibold text-[var(--ln-text-primary)] hover:bg-[var(--ln-bg-subtle)] transition inline-flex items-center gap-1">
+            <Layers className="w-4 h-4" />{configGroups.length ? `配置组（${configGroups.length}）` : '配置组'}
+          </button>
+          <button type="button" ref={addButtonRef} aria-expanded={showAddForm} aria-controls="llm-add-provider" onClick={() => { addingProvider.current = false; setShowAddForm(true); }} className="min-h-11 px-2.5 py-1 rounded-lg bg-[var(--ln-accent)] text-[var(--ln-bg-surface)] text-xs font-semibold hover:bg-[var(--ln-accent-hover)] transition flex items-center gap-1"><Plus className="w-4 h-4" />添加供应商</button>
+        </div>
       </div>
+      {showGroups && (
+        <div id="llm-config-groups" className="p-3 rounded-xl border border-[var(--ln-border)] bg-[var(--ln-bg-surface)] space-y-3">
+          <div className="flex items-center gap-1 text-[var(--ln-text-secondary)]">
+            <h4 className="text-xs font-bold"><Save className="w-3.5 h-3.5 inline mr-1 text-[var(--ln-accent)]" />配置组</h4>
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="text-[11px] leading-5 text-[var(--ln-text-secondary)]">保存当前工作流绑定配置</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="llm-group-name" className="text-xs font-semibold text-[var(--ln-text-secondary)] block mb-0.5">新配置组名称</label>
+              <input id="llm-group-name" type="text" maxLength={60} placeholder="DeepSeek主力" className="w-full min-h-11 px-3 py-2 text-xs rounded border border-[var(--ln-border)] bg-[var(--ln-input-bg)] text-[var(--ln-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ln-accent)]" value={newGroupName} onChange={e => { setNewGroupName(e.target.value); setGroupError(''); }} />
+            </div>
+            <div>
+              <label htmlFor="llm-group-note" className="text-xs font-semibold text-[var(--ln-text-secondary)] block mb-0.5">备注（可选）</label>
+              <input id="llm-group-note" type="text" maxLength={120} placeholder="教材生成使用DeepSeek，其他使用本地小模型" className="w-full min-h-11 px-3 py-2 text-xs rounded border border-[var(--ln-border)] bg-[var(--ln-input-bg)] text-[var(--ln-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ln-accent)]" value={newGroupNote} onChange={e => setNewGroupNote(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={handleSaveGroup} disabled={!newGroupName.trim() || configGroups.some(group => group.name === newGroupName.trim())} className="min-h-11 px-3 py-1 text-xs font-semibold bg-[var(--ln-accent)] text-[var(--ln-bg-surface)] rounded-lg hover:bg-[var(--ln-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1"><Save className="w-4 h-4" />保存为配置组</button>
+            {groupNotice && <p role="status" className="text-[11px] text-[var(--ln-accent)]">{groupNotice}</p>}
+            {groupError && <p role="alert" className="text-[11px] text-[var(--ln-danger)]">{groupError}</p>}
+          </div>
+          {configGroups.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-[var(--ln-text-secondary)]">已保存配置</p>
+              <div className="space-y-1.5">
+                {configGroups.map(group => {
+                  const summary = group.settings.providers.filter(p => p.enabled).map(p => p.name).join('、') || '无启用供应商';
+                  return (
+                    <div key={group.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--ln-border-subtle)] bg-[var(--ln-bg-subtle)]">
+                      <div className="min-w-0 flex-1 text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-[var(--ln-text-primary)]"><BookOpen className="w-3.5 h-3.5 text-[var(--ln-accent)]" /><span className="break-words [overflow-wrap:anywhere]">{group.name}</span></div>
+                        <p className="mt-0.5 text-[11px] text-[var(--ln-text-secondary)]">{summary}· {new Date(group.updatedAt).toLocaleString()}</p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button type="button" onClick={() => setApplyTarget(group)} className="min-h-9 px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--ln-border)] bg-[var(--ln-bg-surface)] text-[var(--ln-text-primary)] hover:bg-[var(--ln-bg-subtle)]">应用</button>
+                        <button type="button" onClick={() => handleDeleteGroup(group)} aria-label={`删除配置组 ${group.name}`} className="min-h-9 w-9 p-0.5 rounded text-[var(--ln-danger)] hover:bg-[var(--ln-bg-subtle)]"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {deleteGroupTarget && (() => {
+        const target = deleteGroupTarget;
+        const boundCount = Object.keys(target.settings.workflowBinding).length;
+        return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={event => { if (event.target === event.currentTarget) setDeleteGroupTarget(null); }}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby="llm-delete-group-title"
+            aria-describedby="llm-delete-group-description" tabIndex={-1}
+            className="w-full max-w-sm rounded-2xl border border-[var(--ln-border)] bg-[var(--ln-bg-surface)] p-5 text-[var(--ln-text-primary)] shadow-2xl">
+            <div className="mb-4 flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--ln-danger)_12%,transparent)] text-[var(--ln-danger)]"><Trash2 className="h-5 w-5" aria-hidden="true" /></span>
+              <div className="min-w-0">
+                <h4 id="llm-delete-group-title" className="font-bold">删除配置组“{target.name}”？</h4>
+                <p id="llm-delete-group-description" className="mt-1 text-xs leading-5 text-[var(--ln-text-secondary)]">该操作不可撤销。{boundCount > 0 ? `包含 ${boundCount} 项工作流绑定。` : '当前没有绑定任何工作流。'}删除后无法恢复。</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteGroupTarget(null)} className="min-h-11 rounded-lg px-4 text-xs font-semibold text-[var(--ln-text-secondary)] hover:bg-[var(--ln-bg-subtle)]">取消</button>
+              <button type="button" onClick={() => {
+                deleteLlmConfigGroup(target.id);
+                refreshConfigGroups();
+                flashGroupNotice(`已删除配置组「${target.name}」。`);
+                setDeleteGroupTarget(null);
+              }} className="min-h-11 rounded-lg bg-[var(--ln-danger)] px-4 text-xs font-bold text-white hover:opacity-90">删除配置组</button>
+            </div>
+          </div>
+        </div>;
+      })()}
       {showAddForm && (
         <form id="llm-add-provider" aria-label="添加模型供应商" onSubmit={event => { event.preventDefault(); handleAddProvider(); }} className="p-3 rounded-xl border-2 border-[var(--ln-border)] bg-[var(--ln-bg-subtle)] space-y-2">
           <div className="grid grid-cols-2 gap-2">
@@ -535,6 +687,7 @@ export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings,
                 <button type="button" aria-label={`测试 ${provider.name} 模型`} disabled={!provider.enabled || Boolean(probePending[provider.id]) || !(provider.selectedModel ?? provider.models?.[0])?.trim() || !provider.baseUrl.trim()} onClick={() => handleTestConnection(provider)} className="min-w-11 min-h-11 p-2 rounded hover:bg-[var(--ln-bg-subtle)] disabled:opacity-50" title={provider.enabled ? '测试模型：发送少量测试文字，会消耗少量 tokens' : '供应商已停用，请先启用'}>{probePending[provider.id] ? <Loader2 className="w-4 h-4 text-[var(--ln-accent)] animate-spin motion-reduce:animate-none" /> : testStatus[provider.id] === 'success' ? <Check className="w-4 h-4 text-[var(--ln-accent)]" /> : testStatus[provider.id] === 'error' ? <X className="w-4 h-4 text-[var(--ln-danger)]" /> : <Wifi className="w-4 h-4 text-[var(--ln-text-secondary)]" />}</button>
                 <button type="button" aria-label={`编辑 ${provider.name} 配置`} aria-expanded={editingId === provider.id} aria-controls={`llm-edit-${provider.id}`} onClick={() => setEditingId(editingId === provider.id ? null : provider.id)} className="min-w-11 min-h-11 p-2 rounded hover:bg-[var(--ln-bg-subtle)]"><Settings className="w-4 h-4 text-[var(--ln-text-secondary)]" /></button>
                 {provider.id !== 'deepseek-default' && (<button type="button" aria-label={`删除模型供应商 ${provider.name}`} onClick={() => setDeleteTargetId(provider.id)} className="min-w-11 min-h-11 p-2 rounded hover:bg-[var(--ln-bg-subtle)] text-[var(--ln-danger)]"><Trash2 className="w-4 h-4" /></button>)}
+                <button type="button" aria-label={`将 ${provider.name} 应用到全部工作流`} disabled={!provider.enabled} onClick={() => handleApplyToAllWorkflows(provider.id)} title="把全部工作流绑定指向该供应商，并设为默认" className="min-h-11 px-2.5 rounded-lg border border-[var(--ln-accent-muted)] bg-[var(--ln-bg-subtle)] text-[11px] font-semibold text-[var(--ln-accent)] hover:bg-[var(--ln-accent)] hover:text-[var(--ln-bg-surface)] transition-colors inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"><Sparkles className="w-3.5 h-3.5" />应用到全部</button>
               </div>
             </div>
             {(probePending[provider.id] || (testStatus[provider.id] && testStatus[provider.id] !== 'idle')) && <p role="status" className={`text-xs ${testStatus[provider.id] === 'error' ? 'text-[var(--ln-danger)]' : 'text-[var(--ln-text-secondary)]'}`}>{probePending[provider.id] ? testStatus[provider.id] === 'idle' ? '配置已更改，等待此前测试结束…' : '正在测试模型…' : testMessages[provider.id]}</p>}
@@ -649,6 +802,29 @@ export const LlmSettingsPanel: React.FC<LlmSettingsPanelProps> = ({ llmSettings,
           ); })}
         </div>
       </div>
+      {applyTarget && (() => {
+        const target = applyTarget;
+        const diffEnabled = target.settings.providers.filter(p => p.enabled).length;
+        const diffBound = Object.keys(target.settings.workflowBinding).length;
+        return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={event => { if (event.target === event.currentTarget) setApplyTarget(null); }}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby="llm-apply-title"
+            aria-describedby="llm-apply-description" tabIndex={-1}
+            className="w-full max-w-sm rounded-2xl border border-[var(--ln-border)] bg-[var(--ln-bg-surface)] p-5 text-[var(--ln-text-primary)] shadow-2xl">
+            <div className="mb-4 flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--ln-accent)_14%,transparent)] text-[var(--ln-accent)]"><BookOpen className="h-5 w-5" aria-hidden="true" /></span>
+              <div className="min-w-0">
+                <h4 id="llm-apply-title" className="font-bold">应用配置组“{target.name}”？</h4>
+                <p id="llm-apply-description" className="mt-1 text-xs leading-5 text-[var(--ln-text-secondary)]">会用该组保存的 {diffEnabled} 个启用供应商与 {diffBound} 项工作流绑定整体覆盖当前设置（含思考档位）。之后仍可继续逐项修改。</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setApplyTarget(null)} className="min-h-11 rounded-lg px-4 text-xs font-semibold text-[var(--ln-text-secondary)] hover:bg-[var(--ln-bg-subtle)]">取消</button>
+              <button type="button" onClick={handleApplyGroup} className="min-h-11 rounded-lg bg-[var(--ln-accent)] px-4 text-xs font-bold text-[var(--ln-bg-surface)] hover:bg-[var(--ln-accent-hover)]">应用</button>
+            </div>
+          </div>
+        </div>;
+      })()}
       {deleteTargetId && (() => {
         const target = llmSettings.providers.find(provider => provider.id === deleteTargetId);
         if (!target) return null;
